@@ -114,6 +114,7 @@ Các điểm khác nhau giữa service đã triển khai chia làm hai loại:
 | Cart → Product | `GET /products/{productId}` (batch không có `skus[]`, không dùng) | khớp | Catalog ✅ | ✅ |
 | Checkout → Product | `GET /products/{productId}` (giá SKU, SKU active, `tax_rate_bps`) | `checkout-docs` lld §6.3–6.4 | Catalog ✅ | ✅ |
 | Checkout, Order → Auth-user | `GET /api/v1/internal/shops/{shopId}/pickup-address` | `auth-user-docs` api §3.52 | `user-auth-service` PR #116 | ✅ |
+| Product Catalog → Auth-user | `GET /api/v1/internal/shops/{shopId}/snapshot` | `auth-user-docs` (BUG-058 fallback) | Local fix branch (pending PR approval) | ✅ |
 | Gateway → Auth-user | `/api/v1/locations/vn/**` | Đã thêm vào route table | `VietnamLocationController` (permitAll) | ✅ |
 | Gateway → mọi upstream | `/api/v1/...` | route table | Catalog (`GLOBAL_PREFIX=api/v1`), Search, Notification, Auth, Payment, Shipment đều có prefix `/api/v1` | ✅ |
 | Notification → Auth-user | JWKS `/.well-known/jwks.json` (`JWT_JWKS_URL`) | khớp | `SecurityConfig` permitAll | ✅ |
