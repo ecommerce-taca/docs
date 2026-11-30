@@ -423,7 +423,9 @@ Biến môi trường thật (`src/config/*.config.ts`, `integrations/kafka/kafk
 | Mongo pool / timeout | pool 5–20, socket 30000 ms, server selection 5000 ms, `primaryPreferred` | `MONGODB_MIN_POOL_SIZE`, `MONGODB_MAX_POOL_SIZE`, `MONGODB_SOCKET_TIMEOUT_MS`, `MONGODB_SERVER_SELECTION_TIMEOUT_MS`, `MONGODB_READ_PREFERENCE` | |
 | Object storage | region `ap-southeast-1`, bucket `taca-product-media-prod`, endpoint `http://localhost:9000`, path-style bật | `AWS_REGION`, `AWS_S3_BUCKET`, `AWS_S3_ENDPOINT`, `AWS_S3_FORCE_PATH_STYLE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Default key là của MinIO local; production phải set. |
 | URL public media | — | `CDN_BASE_URL` (ưu tiên), `AWS_S3_PUBLIC_URL` | |
-| Signed URL TTL | `600` giây | `MEDIA_SIGNED_URL_TTL` | |
+| Signed URL TTL (Upload) | `600` giây | `MEDIA_SIGNED_URL_TTL` | Presigned PUT upload URL. |
+| Read URL signing (BUG-057) | Tự động bật khi chưa set `CDN_BASE_URL`/`AWS_S3_PUBLIC_URL`, TTL `3600` giây | `MEDIA_SIGN_READ_URLS`, `MEDIA_READ_URL_TTL` | Ký AWS SigV4 Presigned GET cho bucket PRIVATE; khi có CDN/Gateway proxy thì trả public URL bền vững. |
+| Auth-User fallback (BUG-058) | Timeout `2000` ms | `AUTH_USER_SERVICE_URL`, `AUTH_USER_INTERNAL_TOKEN`, `AUTH_USER_HTTP_TIMEOUT_MS` | Read-through fallback gọi `GET /api/v1/internal/shops/{shopId}/snapshot` khi `shop_snapshots` thiếu hoặc chưa `APPROVED`. |
 | Verify upload | 4 lần, cách 500 ms | `MEDIA_VERIFY_ATTEMPTS`, `MEDIA_VERIFY_RETRY_DELAY_MS` | |
 | Kafka broker | rỗng → consumer tắt | `KAFKA_BROKERS` | Danh sách cách nhau bởi dấu phẩy. Catalog không có Kafka producer (event đi qua Debezium). |
 | Kafka client / group | `product-catalog-service` / `product-catalog-service` | `KAFKA_CLIENT_ID`, `KAFKA_GROUP_ID` | |

@@ -649,11 +649,11 @@ APPROVED ──risk action──► SUSPENDED ──admin restore──► APPRO
 | `user.events.v1` | `user.status_changed` | `user_id`, `old_status`, `new_status`, `reason` | Lock/suspend/restore/delete | `user_id` |
 | `user.events.v1` | `user.role_changed` | `user_id`, `role`, `shop_id`, `action` | Grant/revoke role | `user_id` |
 | `user.events.v1` | `user.password_changed` | `user_id`, thời điểm đổi | Reset/đổi mật khẩu | `user_id` |
-| `shop.events.v1` | `shop.created` | `shop_id`, `owner_user_id`, `status` | Register seller thành công | `shop_id` |
+| `shop.events.v1` | `shop.created` | `shop_id`, `owner_user_id`, `status`, `kyc_status`, `version` | Register seller thành công | `shop_id` |
 | `shop.events.v1` | `shop.updated` | `shop_id`, `changed_fields[]`, `snapshot` (object lồng, chỉ chứa field đổi trong `name`, `description`, `logo_object_key` — **không có** `slug`), `updated_at`, `version` | Seller cập nhật shop profile | `shop_id` |
-| `shop.events.v1` | `shop.status_changed` | `shop_id`, `old_status`, `new_status`, `reason`, `changed_at` | Shop chuyển `DRAFT/ACTIVE/SUSPENDED/DELETED` (gồm admin suspend/restore) | `shop_id` |
-| `shop.events.v1` | `shop.kyc.submitted` | `shop_id`, `kyc_case_id`, document types | Submit KYC | `shop_id` |
-| `shop.events.v1` | `shop.kyc.approved` | `shop_id`, `kyc_case_id`, `approved_at` | Admin approve | `shop_id` |
+| `shop.events.v1` | `shop.status_changed` | `shop_id`, `old_status`, `new_status`, `reason`, `changed_at`, `kyc_status`, `version` | Shop chuyển `DRAFT/ACTIVE/SUSPENDED/DELETED` (gồm admin suspend/restore) | `shop_id` |
+| `shop.events.v1` | `shop.kyc.submitted` | `shop_id`, `kyc_case_id`, `document_types`, `expires_at`, `kyc_status`, `version` | Submit KYC | `shop_id` |
+| `shop.events.v1` | `shop.kyc.approved` | `shop_id`, `kyc_case_id`, `approved_at`, `kyc_status`, `version` | Admin approve | `shop_id` |
 | `shop.events.v1` | `shop.kyc.needs_info` | `shop_id`, `kyc_case_id`, `reason` | Cần bổ sung | `shop_id` |
 | `shop.events.v1` | `shop.kyc.rejected` | `shop_id`, `kyc_case_id`, `reason` | Admin reject | `shop_id` |
 | `shop.events.v1` | `shop.kyc.expired` | `shop_id`, `kyc_case_id`, `expired_documents` | Scheduled job | `shop_id` |
