@@ -4,6 +4,8 @@
 > Trạng thái triển khai: ⏳ Chưa triển khai — tách từ Order-Commerce ngày 2026-11-01; toàn bộ nội dung là thiết kế, dùng làm spec cho lần triển khai đầu.
 > Base path: `/api/v1` · Spring Boot/Java 25 · Auth qua Gateway · `X-Request-ID`/W3C trace dùng chuẩn chung
 
+> Đối chiếu các diagram HTML API/business (2026-12-12): response mẫu là thiết kế, chưa chứng minh backend đã chạy. Nhánh chưa chốt (Shipment `202`, invoice issuance, COD commit pending) được ghi là open contract, không tự tạo response field/status mới.
+
 ## 1. Quy ước API chung
 
 | Mục | Quy định |
@@ -121,7 +123,7 @@ grand_total = subtotal − shop_discount − platform_discount + shipping_fee �
 
 FE hiển thị dòng "Đã bao gồm VAT {tax}" — **không** được cộng `tax` vào tổng phải trả.
 
-Mọi field `*_snapshot` là bản chụp tại thời điểm đặt hàng — **không** đồng bộ khi Product/Address đổi về sau. `phone_masked` không bao giờ trả số đầy đủ ở list; detail chỉ trả cho chính buyer và seller sở hữu đơn.
+Mọi field `*_snapshot` là bản chụp tại thời điểm đặt hàng — **không** đồng bộ khi Product/Address đổi về sau. `phone_masked` không bao giờ trả số đầy đủ ở list. Buyer detail chỉ dành cho chính buyer; seller detail có quy tắc mask riêng ở §3.2, không suy ra seller được nhận tên/số điện thoại đầy đủ từ buyer detail.
 
 `GET /orders/{orderId}/status` response:
 
@@ -185,7 +187,7 @@ Với đơn COD, `payment.status` đi `PENDING_COD → SUCCESS` tại thời đi
 }
 ```
 
-`GET /seller/orders/{orderId}` — cùng shape chi tiết với `GET /orders/{orderId}` phía buyer (§3.1) nhưng ẩn `buyer_name`/`phone` đầy đủ (chỉ `buyer_name_masked`), thêm `seller_note` nếu có.
+`GET /seller/orders/{orderId}` — cùng cấu trúc thông tin order như buyer detail (§3.1), nhưng thông tin buyer/recipient phải mask (`buyer_name_masked`, `phone_masked`), không trả `buyer_name`/`phone` đầy đủ; thêm `seller_note` nếu có. Quy tắc seller này được ưu tiên khi cùng cấu trúc detail có mức hiển thị khác nhau.
 
 `POST /seller/orders/{orderId}/cancel` body `{reason,version}`. Response `200`:
 
@@ -250,7 +252,7 @@ Response `200`:
 }
 ```
 
-`PROCESSING → SHIPPED`. Body gửi Shipment theo đúng `CreateShipmentRequest` đã có code (`shipment-service@develop`):
+`PROCESSING → SHIPPED` chỉ khi Shipment xác nhận tạo thành công và có tracking hợp lệ. Body gửi Shipment theo đúng `CreateShipmentRequest` đã có code (`shipment-service@develop`):
 
 | Field Shipment | Lấy từ |
 |---|---|
@@ -260,12 +262,14 @@ Response `200`:
 | `from_address_snapshot` | Địa chỉ lấy hàng của shop: đọc `GET /api/v1/internal/shops/{shopId}/pickup-address` của auth-user (`auth-user-docs/docs/api/auth-user.md` §3.52) lúc carrier quote và lúc SHIP, map `{contact_name, phone, line1, line2, ward, district, province, postal_code}`, snapshot vào shipment |
 | `to_address_snapshot` | `orders.address_snapshot` |
 | `items[]` (≤100) | `order_items` |
-| `cod_amount` | `grand_total` hiện tại nếu `payment_method=COD` (đã gồm điều chỉnh recalculate), ngược lại `0` |
+| `cod_amount` | `grand_total` bất biến của đơn nếu `payment_method=COD` (recalculate v1 không sửa số tiền), ngược lại `0` |
 | `shipping_fee` | `shipping_fee − freeship_discount` |
 | `payment_method`, `currency` | `orders.payment_method`, `VND` |
 | `order_code` | `order_number` |
 
 `order-service` gọi `POST /api/v1/internal/shipments` với `carrier` seller vừa chọn và `order_code` = `order_number` (để event giao hàng của Shipment mang mã đơn cho Notification), nhận `tracking_code` thật từ Shipment (không phải seller tự gõ) — xem `shipment-docs/docs/api/shipment.md` §3.4. `carrier` không nằm trong danh sách khả dụng của đơn (đã đổi từ lúc seller xem carrier list) → `400 SHIPMENT_CARRIER_UNAVAILABLE_FOR_ORDER` (`order-service` pass-through nguyên trạng lỗi từ Shipment). Seller **không** set `DELIVERED` trực tiếp — trạng thái đó chỉ do Shipment event xác nhận (carrier webhook).
+
+Shipment create có thể trả `201` khi tạo xong, `200` khi replay đã hoàn thành, hoặc `202 PENDING_RECONCILIATION` khi kết quả carrier chưa rõ. Mẫu `200 SHIPPED` ở trên chỉ áp dụng khi có shipment/tracking xác định. Với `202`, Order không được trả mẫu `SHIPPED` hay retry create bằng key mới; phải giữ nguyên idempotency key gốc và chờ đối soát/event. **Response HTTP/body của Order cho nhánh này và cách phục hồi sau timeout còn chưa chốt** (LLD §8), vì vậy client không được suy ra `SHIP` đã hoàn thành từ phản hồi mơ hồ.
 
 ### 3.5 `POST /seller/orders/bulk-accept` — accept hàng loạt
 
@@ -318,6 +322,10 @@ Kiểm đơn thuộc `X-User-Shop-Scope`, `status` là `CONFIRMED` hoặc `PROCE
 ```
 
 Shape lấy theo code Shipment (`QuoteService.compare`, `shipment-service@develop`): carrier khả dụng có `fee`, `currency`, `estimate{min_days,max_days}`; không khả dụng có `unavailable_reason` (`ADAPTER_NOT_CONFIGURED`, `CARRIER_UNAVAILABLE`, `QUOTE_FAILED`). Sai trạng thái → `409 ORDER_STATE_INVALID`; Shipment down → `503 ORDER_DEPENDENCY_UNAVAILABLE`.
+
+`GHN available=true` ở JSON chỉ minh hoạ shape; không phải cam kết adapter GHN đang khả dụng. Auth User trả `409 SHOP_WAREHOUSE_MISSING` thì Order trả `409 ORDER_STATE_INVALID`, `details.reason=SHOP_WAREHOUSE_MISSING` (§5).
+
+Trong trạng thái tích hợp được mô tả bởi diagram, chỉ adapter `MOCK` hoạt động end-to-end; ví dụ GHN/SPX/J&T không bảo đảm có thể đặt vận đơn thật.
 
 ### 3.7 `POST /internal/orders` — tạo đơn từ checkout
 
@@ -385,7 +393,7 @@ Response `201` — VNPAY:
 }
 ```
 
-COD: `status=CONFIRMED`, `payment_status=PENDING_COD`, `payment_next_action.type=NONE`, `reservation_expires_at=null` (đã commit kho). Payment-Wallet lỗi với VNPAY: `payment_next_action.type=RETRY_LATER`, `payment_id=null`.
+COD: `status=CONFIRMED`, `payment_status=PENDING_COD`, `payment_next_action.type=NONE`, `reservation_expires_at=null`. `null` ở response **không xác nhận** Inventory đã commit: LLD §3.2 cho phép commit lỗi rồi retry nền, trong khi order vẫn `CONFIRMED`. Cách đảm bảo reservation không hết hạn và cách phản ánh commit pending cho caller chưa chốt (LLD §8); test COD phải kiểm nhánh lỗi này. Payment-Wallet lỗi: Order vẫn được lưu, `payment_id=null` và retry cùng key; với VNPAY `payment_next_action.type=RETRY_LATER`.
 
 | Lỗi | HTTP | Khi nào |
 |---|---:|---|
@@ -396,6 +404,12 @@ COD: `status=CONFIRMED`, `payment_status=PENDING_COD`, `payment_next_action.type
 ### 3.8 `GET /internal/orders?checkout_group_id=`
 
 Trả `{data:{checkout_group_id, orders:[{order_id, order_number, status, payment_status}]}}`; group chưa có đơn → `orders=[]` (không `404`).
+
+Lookup này không dựng lại `payment_next_action` hay toàn bộ response create. Checkout phục hồi bằng replay `POST /internal/orders` với **đúng body đã lưu và cùng Idempotency-Key**; không đọc lại giá/địa chỉ từ source rồi tạo hash khác.
+
+### 3.9 Health checks
+
+`GET /health/live` chỉ kiểm process; `GET /health/ready` kiểm MySQL và Kafka. Hai path ở root, ngoài `/api/v1` business và không mặc định public qua Gateway. Diagram không định nghĩa JSON body hay status code cụ thể khi dependency down; các chi tiết này phải được chốt trước khi viết probe/deployment, không coi ví dụ body tự đặt là API contract.
 
 ## 4. Mã lỗi chung
 
@@ -410,3 +424,7 @@ Bảng đầy đủ ở `docs/lld/order.md` §7. Endpoint buyer/seller trả: `O
 | 1 | Seller cancel/refund policy chưa đủ trong HLD. | Ảnh hưởng compensation. | Product/Finance |
 | 2 | `address_snapshot` lưu số điện thoại đầy đủ (cần cho Shipment); API chỉ trả `phone_masked`. | Ảnh hưởng privacy. | Security |
 | 3 | Đã chốt contract (2026-11-01, đóng S12): `from_address_snapshot` đọc từ auth-user `GET /internal/shops/{shopId}/pickup-address` (auth-user đã có code, PR #116). `409 SHOP_WAREHOUSE_MISSING` → façade/SHIP trả `409 ORDER_STATE_INVALID` kèm `details.reason=SHOP_WAREHOUSE_MISSING`. | Đã có code ở auth-user; còn chờ order-service gọi. | Auth-user + Order owner |
+| 4 | Shipment create `202 PENDING_RECONCILIATION` và timeout: Order response/reconcile chưa định nghĩa, không được đánh dấu `SHIPPED` khi chưa có tracking chắc chắn. | Seller có thể retry sai hoặc thấy đơn đã ship giả. | Order/Shipment owners |
+| 5 | COD commit retry sau khi order `CONFIRMED`: `reservation_expires_at=null` không chứng minh commit đã thành công. | API/Checkout có thể giả định stock đã giữ chắc chắn. | Order/Inventory/Checkout owners |
+| 6 | Invoice chỉ đọc được khi `ISSUED`; trigger phát hành và provider PDF chưa chốt. | Không thể hứa invoice email ngay lúc checkout. | Finance/Order owners |
+| 7 | Health readiness body và HTTP status khi MySQL/Kafka down chưa được diagram chỉ định. | Probe triển khai không có contract cố định. | Ops/Order owner |

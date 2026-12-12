@@ -4,6 +4,8 @@
 > Trạng thái triển khai: ⏳ Chưa triển khai — tách từ Order-Commerce ngày 2026-11-01; toàn bộ nội dung là thiết kế.
 > Baseline: MySQL 8.4/InnoDB · database riêng `orderdb`
 
+> Đối chiếu `database.html` (2026-12-12): đây là danh sách **field được đặt tên** trong thiết kế, chưa phải DDL hoàn chỉnh. Diagram đánh dấu `UNSPECIFIED` khi Markdown chưa cho SQL type, độ dài, nullability hoặc vai trò key; không suy diễn các thuộc tính đó thành quyết định đã chốt.
+
 ## 1. Quy ước chung
 
 | Quy ước | Quyết định | Ràng buộc |
@@ -44,21 +46,21 @@ Không còn bảng giỏ hay `vouchers`/`voucher_redemptions` (đã sang `cart-s
 | `shop_id` | BINARY(16) | N | — |
 | `shop_name_snapshot` | VARCHAR(255) | N | — |
 | `status` | VARCHAR(32) | N | `OrderStatus`. |
-| `subtotal`, `shop_discount`, `platform_discount`, `shipping_fee`, `freeship_discount`, `discount`, `tax`, `grand_total` | BIGINT | N | `≥0`; `discount = shop_discount + platform_discount`; `grand_total = subtotal − discount + shipping_fee − freeship_discount`; `grand_total ≥ 1`; v1 không đổi sau khi tạo (Payment-Wallet đã chốt `amount`, `checkout-docs/docs/lld/voucher.md` §3.3). |
+| `subtotal`, `shop_discount`, `platform_discount`, `shipping_fee`, `freeship_discount`, `discount`, `tax`, `grand_total` | BIGINT | N | `≥0`; `discount = shop_discount + platform_discount`; `grand_total = subtotal − discount + shipping_fee − freeship_discount`; `grand_total ≥ 1`; v1 không đổi sau khi tạo, kể cả sau recalculate (Payment-Wallet đã chốt `amount`, `checkout-docs/docs/lld/voucher.md` §3.3). |
 | `absorbed_amount` | BIGINT | N | Mặc định 0; phần giảm sàn chịu khi mã không còn đủ `min_order` sau huỷ một phần. Chỉ để đối soát Finance, không nằm trong công thức `grand_total`. |
 | `payment_method` | VARCHAR(16) | N | `VNPAY`/`COD`. |
 | `payment_status` | VARCHAR(32) | N | `PaymentStatusProjection`. |
 | `payment_id` | BINARY(16) | Y | Payment-Wallet reference; `null` khi tạo payment lỗi. |
 | `address_snapshot` | JSON | N | Không log raw. |
-| `reservation_id` | BINARY(16) | Y | Inventory reference, riêng cho từng đơn (không dùng chung trong group). |
-| `shipment_id`, `shipment_status`, `carrier`, `tracking_code` | — | Y | Shipment projection. |
+| `reservation_id` | BINARY(16) | Y | Inventory reference, riêng cho từng đơn (không dùng chung trong group). Không có cột nào trong bảng hiện mô tả kết quả commit đang retry; `status=CONFIRMED` không chứng minh reservation đã commit. |
+| `shipment_id`, `shipment_status`, `carrier`, `tracking_code` | Chưa định nghĩa riêng từng cột | Y | Shipment projection; không ghi `SHIPPED` khi Shipment chỉ trả `202 PENDING_RECONCILIATION`. Type/độ dài cần chốt trước migration. |
 | `cancellation_reason` | VARCHAR(32) | Y | `CancellationReason`. |
-| `created_at/placed_at/updated_at/delivered_at` | DATETIME(6) | N/Y | UTC. |
+| `created_at/placed_at/updated_at/delivered_at` | DATETIME(6) | Chưa tách theo cột | UTC; xác định nullability/default của từng cột trước migration. |
 | `version` | BIGINT | N | Optimistic lock. |
 
 ### 3.2 `order_items`
 
-`id` (= `order_item_id` do Checkout sinh), `order_id`, `product_id`, `sku_id`, `shop_id`, `title_snapshot`, `variant_label_snapshot`, `seller_sku_snapshot`, `unit_price`, `quantity`, `line_total`, `tax_rate_bps`, `tax_amount`, `discount_allocated`, `created_at`. Quantity 1–999; `line_total = unit_price × quantity`.
+`id` (= `order_item_id` do Checkout sinh), `order_id`, `product_id`, `sku_id`, `shop_id`, `title_snapshot`, `variant_label_snapshot`, `seller_sku_snapshot`, `unit_price`, `quantity`, `line_total`, `tax_rate_bps`, `tax_amount`, `discount_allocated`, `created_at`. Quantity 1–999; `line_total = unit_price × quantity`. Migration §6.1 nêu FK `order_id → orders`; PK của `id` và SQL type/độ dài/nullability cho từng field chưa được bảng này chốt đầy đủ.
 
 | Field | Kiểu | Ý nghĩa |
 |---|---|---|
@@ -75,17 +77,23 @@ Không còn bảng giỏ hay `vouchers`/`voucher_redemptions` (đã sang `cart-s
 | `scope` | VARCHAR(16) | `PLATFORM`/`SHOP`/`FREESHIP`. |
 | `code_snapshot` | VARCHAR(32) | — |
 | `discount_amount` | BIGINT | Phần **đã phân bổ về đơn này**. |
-| `created_at/updated_at` | DATETIME(6) | Cập nhật khi recalculate. |
+| `created_at/updated_at` | DATETIME(6) | Timestamp của bản ghi; trong v1 recalculate **không cập nhật** dòng `order_vouchers` của đơn còn lại, nên không đổi `updated_at` vì recalculate. |
 
 Bất biến: `Σ discount_amount (PLATFORM, SHOP) = orders.discount` và `discount_amount (FREESHIP) = orders.freeship_discount`.
+
+`UNIQUE(order_id, scope)` là ràng buộc **ghép**, không phải mỗi cột unique riêng. `voucher_id` là reference sang Checkout, không FK xuyên database. `id` và SQL type/nullability các field còn thiếu vai trò physical rõ ràng; chốt trong DDL trước migration.
 
 ### 3.4 `invoices`
 
 `id`, `order_id` unique, `invoice_number` unique, `status` (`PENDING/ISSUED/VOIDED`), `total_amount`, `tax_breakdown` JSON, `pdf_url` nullable (event dùng tên `invoice_url`), `issued_at`, timestamps. Không lưu payment credential.
 
+Invoice được tạo `PENDING`; trigger/chủ thể chuyển `ISSUED` và PDF provider còn mở. `timestamps` chưa nêu tên cột cụ thể; SQL type/độ dài, PK và nullability cần chốt trước migration, không coi danh sách này là DDL đầy đủ.
+
 ### 3.5 `order_status_history`
 
 `id`, `order_id`, `type` (`HistoryEntryType`), `from_status`, `to_status`, `source` (`ORDER`/`PAYMENT`/`SELLER`/`SHIPMENT`/`SYSTEM`), `detail` JSON (ví dụ `grand_total` trước/sau), `occurred_at`. Nguồn cho `GET /orders/{orderId}/status`.
+
+`type` gồm `VOUCHER_ADJUSTED` khi ghi `absorbed_amount` mà không đổi tiền đơn (LLD §3.3/§5). Endpoint timeline fulfillment chỉ hiển thị `STATUS_CHANGED`; các loại audit khác không biến thành trạng thái order mới.
 
 ### 3.6 `voucher_recalc_requests`
 
@@ -95,8 +103,8 @@ Bất biến: `Σ discount_amount (PLATFORM, SHOP) = orders.discount` và `disco
 
 | Bảng | Field chính | Rules |
 |---|---|---|
-| `processed_events` | `event_id`, `source_topic`, `processed_at` | Dedupe event Payment/Shipment/Inventory (Payment dùng header `event_id`). |
-| `outbox_events` | event_id, aggregate_type/id, event_type, schema_version, payload JSON, occurred_at, published_at, attempt_count, last_error, dlq_at | Retry 3/backoff 2s rồi DLQ. |
+| `processed_events` | `event_id`, `source_topic`, `processed_at` | Dedupe event Payment/Shipment/Inventory (Payment dùng header `event_id`). PK hiện là `event_id`; nếu producer không bảo đảm ID duy nhất xuyên topic, cần chốt lại key trước migration, không tự đổi sang composite. |
+| `outbox_events` | event_id, aggregate_type/id, event_type, schema_version, payload JSON, occurred_at, published_at, attempt_count, last_error, dlq_at | Retry 3/backoff 2s rồi DLQ. `aggregate_id` là quan hệ logic, không FK tới một bảng order cụ thể. |
 | `idempotency_keys` | key, user_id, operation, request_hash, response_snapshot JSON, status, expires_at | PK `(key,user_id,operation)`; giữ 24h. `operation`: `CREATE_ORDERS`, `CANCEL`, `FULFILL`, `BULK_ACCEPT`. |
 
 ## 4. Index
@@ -153,6 +161,8 @@ Không seed address/payment thật; không hard-delete lịch sử đơn trong s
 1. Mọi `orders.grand_total` khớp công thức §3.1 trước khi thêm CHECK constraint.
 2. Bất biến `order_vouchers` §3.3 đúng cho mọi đơn.
 3. Không có `order_items`/`invoices` mồ côi trước khi thêm FK.
+4. Chốt type/width/nullability/default và PK còn thiếu cho mọi field mà `database.html` ghi `UNSPECIFIED`, nhất là shipment projection, invoice, voucher, outbox, timestamps; không đưa migration production từ bảng field rút gọn này.
+5. Chốt cách lưu/đối soát trạng thái commit reservation COD và `PENDING_RECONCILIATION` của Shipment nếu cần truy vấn bền vững; hiện chưa có schema được chốt cho các intent đó.
 
 ## 7. Giả định & câu hỏi mở
 
