@@ -4,6 +4,8 @@
 > Trạng thái triển khai: ⏳ Chưa triển khai — tách từ Order-Commerce ngày 2026-11-01; toàn bộ nội dung là thiết kế, dùng làm spec cho lần triển khai đầu.
 > Tech stack đã chốt: Java 25 · Spring Boot · MySQL 8.4 `orderdb` · Kafka outbox · REST với Checkout/Inventory/Payment/Shipment
 
+> Đối chiếu diagram HTML Order (HLD, LLD, database, business và API; 2026-12-12): các luồng dưới đây là **thiết kế**, không phải bằng chứng tích hợp đã chạy. Những nhánh diagram đánh dấu chưa chốt được ghi rõ ở §8; không suy diễn thêm policy hoặc provider.
+
 ## 1. Phạm vi
 
 ### 1.1 Trách nhiệm và ranh giới
@@ -35,7 +37,7 @@ checkout-service ──REST POST /internal/orders──────────�
                                  └─ Kafka consume ← payment.events.v1, shipment.events.v1, inventory.events.v1, user.events.v1
 ```
 
-- Order snapshot bất biến sau khi tạo, trừ điều chỉnh tiền từ recalculate (có audit).
+- Snapshot và các số tiền trên đơn bất biến sau khi tạo trong v1. Recalculate chỉ ghi `absorbed_amount` và audit; không sửa `grand_total`, item hoặc voucher của đơn còn lại.
 - Topic, tên event và payload giữ **nguyên** như thời Order-Commerce: Notification, Shipment, Rating-Comment, Message, Inventory, Payment không phải đổi gì.
 
 ### 1.3 Mapping HLD/Penpot
@@ -105,7 +107,7 @@ COD:    [checkout] ────────────────────�
 | Transition | Actor | Điều kiện |
 |---|---|---|
 | `→ PENDING_PAYMENT` | `POST /internal/orders` từ `checkout-service` (VNPAY) | Order tạo với phương thức trả trước; reservation `RESERVED`, chưa commit. |
-| `→ CONFIRMED` | `POST /internal/orders` từ `checkout-service` (COD) | Order tạo với `method=COD`; commit reservation ngay; payment projection `PENDING_COD`. |
+| `→ CONFIRMED` | `POST /internal/orders` từ `checkout-service` (COD) | Order tạo với `method=COD`, yêu cầu commit reservation ngay; payment projection `PENDING_COD`. Nếu commit lỗi, retry nền trong khi order vẫn `CONFIRMED`; điều này chưa bảo đảm kho đã commit tại thời điểm trả response. |
 | `PENDING_PAYMENT → CONFIRMED` | Payment event | `payment.succeeded` từ Payment-Wallet; commit reservation; payment projection `SUCCESS`. |
 | `PENDING_PAYMENT → CANCELLED` | System/buyer timeout hoặc `payment.expired` | **Chỉ áp dụng cho đơn trả trước.** Release reservation; `PAYMENT_TIMEOUT`. Đơn COD không bao giờ ở trạng thái này nên không bị job này chạm tới. |
 | `CONFIRMED → PROCESSING` | Seller/system | Seller accept đơn (hàng đợi "Chờ xác nhận" gồm **cả** đơn VNPAY đã trả và đơn COD). |
@@ -119,7 +121,7 @@ Ràng buộc bổ sung:
 
 - `PAID` **không còn là một `OrderStatus`**. Trước đây trạng thái này vừa mang nghĩa "đã thu tiền" vừa mang nghĩa "được phép giao", làm COD không có đường đi. Nghĩa "đã thu tiền" nay đọc ở `payment_status = SUCCESS`; nghĩa "được phép giao" là `CONFIRMED`.
 - Event `order.paid` vẫn giữ nguyên ngữ nghĩa **tiền đã về** và vẫn phát khi `payment.succeeded` — với VNPAY là lúc vào `CONFIRMED`, với COD là sau `DELIVERED`. Consumer nào cần "đơn đã chốt, chuẩn bị giao" phải dùng `order.confirmed`, không dùng `order.paid`.
-- Không service nào được suy ra quyền fulfillment từ `payment_status`; chỉ đọc `OrderStatus`.
+- Không service nào được suy ra quyền fulfillment từ `payment_status`; chỉ đọc `OrderStatus`. Trước khi triển khai luồng COD, cần chốt cách ngăn hết hạn reservation trong khoảng commit đang retry (§8); riêng `CONFIRMED` chưa chứng minh reservation đã `COMMITTED`.
 
 ### 3.2 Tạo đơn từ checkout
 
@@ -146,14 +148,14 @@ Ràng buộc bổ sung:
    ```
 
    `orders[].amount = grand_total` của đơn con, `orders[].shipping_fee = shipping_fee − freeship_discount`, `amount = Σ`. Checkout đã bảo đảm `amount > 0` và `shipping_fee < amount` (`checkout-docs/docs/lld/checkout.md` §3.2). Payment lỗi → lưu `payment_id = null`, trả `payment_next_action.type = RETRY_LATER`; job retry tạo payment với cùng key, đơn VNPAY vẫn bị huỷ nếu quá hạn.
-4. COD: gọi Inventory `POST /internal/inventory/reservations/{reservationId}/commit` ngay cho reservation **của từng đơn** (`body.order_id` = đơn đó). Lỗi → retry nền (idempotent); đơn vẫn `CONFIRMED`.
-5. Trả `orders[]` (id, `order_number`, status, payment status), `payment_next_action`, `reservation_expires_at`.
+4. COD: gọi Inventory `POST /internal/inventory/reservations/{reservationId}/commit` ngay cho reservation **của từng đơn** (`body.order_id` = đơn đó). Lỗi → retry nền (idempotent); đơn vẫn `CONFIRMED`. Không báo commit đã hoàn tất chỉ dựa vào `OrderStatus` hoặc `reservation_expires_at=null`.
+5. Trả `orders[]` (id, `order_number`, status, payment status), `payment_next_action`, `reservation_expires_at`. Response hiện chưa có field trạng thái commit riêng; xem điểm mở ở §8.
 
 ### 3.3 Huỷ đơn và tính lại voucher
 
 1. Buyer (`PATCH /orders/{id}/cancel`), seller (`POST /seller/orders/{id}/cancel`) hoặc hệ thống (`payment.expired`, timeout) huỷ theo state machine §3.1.
 2. MySQL transaction: `status=CANCELLED`, `order_status_history`, outbox `order.cancelled`, tạo `voucher_recalc_requests` (`PENDING`) nếu đơn có `checkout_group_id`.
-3. Compensation sau commit: Inventory `release` reservation của chính đơn bị huỷ (mỗi đơn một reservation, không ảnh hưởng đơn khác trong group); VNPAY đã capture → Payment `POST /api/v1/payments/{paymentId}/refunds`; shipment còn `CREATED` → Shipment tự huỷ khi nhận `order.cancelled` (consumer đã có code).
+3. Compensation sau commit, không nằm trong điều kiện trả `200`: Inventory `release` reservation của chính đơn bị huỷ (mỗi đơn một reservation, không ảnh hưởng đơn khác trong group); VNPAY đã capture → Payment `POST /api/v1/payments/{paymentId}/refunds`; shipment còn `CREATED` → Shipment có thể tự huỷ khi nhận `order.cancelled` **nếu consumer opt-in được bật**. Lỗi các bước sau commit cần retry/đối soát, không coi `200` là mọi bước đã xong; thiết kế chưa nêu bảng intent bền vững cho riêng release/refund. COD chưa thu tiền không refund; Payment hiện chưa có API huỷ riêng dòng COD của đơn bị huỷ.
 4. `VoucherRecalcJob` gọi `checkout-service` `POST /internal/checkout-groups/{checkoutGroupId}/recalculate` (Idempotency-Key `cancel-{order_id}`) với `cancelled_order_ids` và `remaining_orders[]` kèm `payment_captured` (= `payment_status = SUCCESS`).
 5. Ghi kết quả cho các đơn còn lại: v1 số tiền **không đổi** (`grand_total`, `amounts`, `order_items`, `order_vouchers` giữ nguyên; `checkout-docs/docs/lld/voucher.md` §3.3). Chỉ lưu `absorbed_amount` và ghi `order_status_history` loại `VOUCHER_ADJUSTED` khi `adjustment ≠ NONE`. Vì vậy `cod_amount` gửi Shipment lúc ship và `amount` Payment-Wallet đã chốt luôn bằng `grand_total`.
 6. Checkout down → request giữ `PENDING`, retry backoff; không chặn việc huỷ.
@@ -163,13 +165,14 @@ Ràng buộc bổ sung:
 - `from_address_snapshot` cho cả carrier quote và SHIP: đọc auth-user `GET /api/v1/internal/shops/{shopId}/pickup-address` (`auth-user-docs/docs/api/auth-user.md` §3.52), header `X-Internal-Service-Token`.
 - `GET /seller/orders/{orderId}/shipment/carriers`: façade, kiểm đơn thuộc shop, `CONFIRMED` hoặc `PROCESSING`, chưa có shipment, rồi gọi Shipment `POST /api/v1/internal/shipping/carrier-quotes`.
 - `ACCEPT`: `CONFIRMED → PROCESSING`.
-- `SHIP`: gọi Shipment `POST /api/v1/internal/shipments` với `carrier` seller chọn và `order_code = order_number`; thành công → `SHIPPED`.
+- `SHIP`: gọi Shipment `POST /api/v1/internal/shipments` với `carrier` seller chọn và `order_code = order_number`. Chỉ chuyển `PROCESSING → SHIPPED` khi nhận kết quả tạo shipment xác định với tracking hợp lệ. Shipment có thể trả `202 PENDING_RECONCILIATION` nếu carrier outcome mơ hồ; khi đó chưa được suy ra `SHIPPED`, cần đối soát theo idempotency/event Shipment. Contract response Order cho nhánh này vẫn cần chốt (§8).
 - `DELIVERED` chỉ đến từ `shipment.delivered`.
 
 ### 3.5 Invoice
 
 - Invoice có số unique, total/tax breakdown snapshot và `pdf_url` nullable; tạo `PENDING` cùng transaction tạo đơn.
 - `invoice.issued` phát khi chuyển `ISSUED`. Gọi invoice khi còn `PENDING` → `409 ORDER_INVOICE_NOT_READY`.
+- Thời điểm/chủ thể chuyển `PENDING → ISSUED`, provider tạo PDF và thời điểm gửi email invoice chưa được định nghĩa. `order.confirmed` gửi độc lập; không hứa invoice email ngay lúc COD checkout khi invoice còn `PENDING`.
 - Recalculate v1 không đổi số tiền đơn còn lại nên invoice không phải cập nhật hay phát hành lại (§8 mục 6).
 
 Không dùng distributed transaction giữa MySQL/Inventory/Payment/Checkout; dùng idempotency, outbox, compensation và reconcile.
@@ -200,7 +203,7 @@ Không dùng distributed transaction giữa MySQL/Inventory/Payment/Checkout; d�
 | `PaymentStatusProjection` | `PENDING`, `PENDING_COD`, `SUCCESS`, `FAILED`, `EXPIRED`, `REFUNDED`, `PARTIALLY_REFUNDED`. `EXPIRED` → đơn `PENDING_PAYMENT` chuyển `CANCELLED`. `PARTIALLY_REFUNDED` không đổi `OrderStatus`. |
 | `InvoiceStatus` | `PENDING`, `ISSUED`, `VOIDED`. |
 | `CancellationReason` | `BUYER_REQUEST`, `SELLER_REQUEST`, `PAYMENT_TIMEOUT`, `STOCK_FAILURE`, `SYSTEM`. |
-| `HistoryEntryType` | `STATUS_CHANGED`, `AMOUNT_ADJUSTED`, `DELIVERY_FAILED`. |
+| `HistoryEntryType` | `STATUS_CHANGED`, `AMOUNT_ADJUSTED`, `VOUCHER_ADJUSTED`, `DELIVERY_FAILED`. `VOUCHER_ADJUSTED` ghi `absorbed_amount` sau recalculate (§3.3), không hàm ý đã đổi số tiền đơn. |
 
 Order state là source of truth của `order-service`; payment/shipment/inventory statuses chỉ là projection, client không tự set.
 
@@ -347,6 +350,8 @@ field lồng. Order chưa có code nên phát đúng tên placeholder mà Notifi
 
 > **Lệch với code producer (2026-10-31, xem `CONTRACT-MATRIX.md`):** Payment-Wallet (`payment-wallet-service@main`) hiện chỉ route `payment.created` và `wallet.allocated` ra Kafka; `payment.succeeded/failed/expired/refunded` chỉ nằm trong outbox. Payload Payment-Wallet là record camelCase phẳng (`eventId`, `occurredAt`, `paymentId`…), **không** có envelope `event_type`/`payload` như các topic khác. Format này là contract đã triển khai: consumer của `order-service` phải parse đúng format record của Payment-Wallet (`payment-wallet-docs/docs/lld/payment-wallet.md` §6.1, `CONTRACT-MATRIX.md` §8.4).
 
+`processed_events` dedupe bằng event ID/header của producer; event đến trễ hoặc lặp không được tạo thêm transition/commit. Bảng §6.3 mô tả **event mục tiêu**, chưa phải luồng end-to-end đang hoạt động. `payment.failed/refunded` cập nhật projection và xử lý theo policy còn mở; tài liệu chưa quy định đầy đủ transition, release hay refund tương ứng nên không tự suy ra `CANCELLED` cho mọi failure. Job timeout local chỉ quét `PENDING_PAYMENT` và độc lập với event `payment.expired`.
+
 ## 7. Mã lỗi
 
 ⏳ Chưa có code: mọi mã dưới đây là thiết kế. Mã `CART_*` và `CHECKOUT_*` (trước là `ORDER_CART_*`, `ORDER_VOUCHER_*`…) chuyển sang service tương ứng.
@@ -378,3 +383,8 @@ field lồng. Order chưa có code nên phát đúng tên placeholder mà Notifi
 | 5 | Buyer huỷ được trước shipping; seller cancel policy cần rule chi tiết. Return/dispute **ngoài v1** — service `dispute` (v1.1); nếu cần sớm làm module trong `order-service` (quyết định 2026-09-18). | Ảnh hưởng refund/stock release. | Product/Finance |
 | 6 | Đã chốt (2026-11-01, đóng S11): recalculate không đổi số tiền đơn còn lại vì Payment-Wallet không sửa được `amount`; mã không còn đủ điều kiện thì sàn chịu (`absorbed_amount`). Hạn chế còn lại: Payment-Wallet chưa có API huỷ `PaymentOrder` COD của **đơn bị huỷ**, nên dòng đó nằm ở `PENDING_COD` (không có `shipment.delivered`). | Đối soát Payment thấy dòng COD treo của đơn đã huỷ; không lệch tiền vì chưa capture. | Payment owner |
 | 7 | Thuế: snapshot theo danh mục từ Checkout; tax authority/provider chưa chốt; invoice PDF provider chưa chốt. | Ảnh hưởng invoice compliance, `pdf_url`. | Finance/DevOps |
+| 8 | COD commit lỗi vẫn `CONFIRMED` và retry nền, trong khi API trả `reservation_expires_at=null` và test giả định kho đã commit. Chưa có contract thể hiện commit pending hoặc đảm bảo reservation không expire trước retry. | Có thể nhận/ship đơn khi stock chưa được commit. | Order/Inventory/Checkout owners |
+| 9 | Shipment create có thể trả `202 PENDING_RECONCILIATION`; Order API mới mô tả nhánh `200 SHIPPED` có tracking. Chưa chốt response và reconcile khi carrier outcome mơ hồ. | Có thể đánh dấu đã ship hoặc retry create sai. | Order/Shipment owners |
+| 10 | Trigger phát hành invoice/PDF và thời điểm gửi invoice email chưa chốt; test COD-07 hiện nói gửi hoá đơn ngay lúc checkout trong khi invoice khởi tạo `PENDING`. | Test và Notification mong đợi sai thời điểm. | Finance/Order/Notification owners |
+| 11 | Nhánh `payment.failed/refunded`, event trễ và completion của compensation chưa có state/policy đầy đủ; Payment còn chưa route các event kết quả ra Kafka. | Không thể khẳng định VNPAY chạy end-to-end theo diagram. | Order/Payment owners |
+| 12 | `voucher_recalc_requests` lưu retry recalculate, nhưng chưa có intent bền vững tương đương cho release Inventory/refund Payment sau khi Order đã trả `200 CANCELLED`. | Crash sau commit có thể bỏ sót compensation. | Order/Inventory/Payment owners |
