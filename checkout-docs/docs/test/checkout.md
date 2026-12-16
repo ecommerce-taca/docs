@@ -41,7 +41,7 @@ Tài liệu này là **tổng quan** test của Checkout Service và case checko
 | CO-API-04 | `POST /checkout` hết hàng / giá đổi | `409`; không gọi `order-service`; voucher `RELEASED`; group `FAILED`. |
 | CO-API-05 | Cùng key cùng payload | Cùng response; `order-service` chỉ nhận 1 lần tạo (key = `checkout_group_id`). |
 | CO-API-06 | Cùng key khác payload | `409 CHECKOUT_IDEMPOTENCY_CONFLICT`. |
-| CO-API-07 | `POST /checkout` `payment_method=COD` | `201`, `status=CONFIRMED`, `payment_status=PENDING_COD`, `payment_next_action.type=NONE`, `reservation_expires_at=null`. |
+| CO-API-07 | `POST /checkout` `payment_method=COD` | `201`, `status=PENDING_INVENTORY` đến khi Inventory `COMMITTED`, `payment_status=PENDING_COD`, `payment_next_action.type=NONE`, trả thời hạn reservation thực. |
 | CO-API-08 | Giỏ không còn item hợp lệ (`missing_item_ids` hết) | `409 CHECKOUT_CART_EMPTY`. |
 | CO-API-09 | `POST /internal/checkout-groups/{id}/recalculate` thiếu token / group không tồn tại | `401`; `404 CHECKOUT_GROUP_NOT_FOUND`. |
 

@@ -27,7 +27,7 @@
 | 1 | `GET /api/v1/orders/{orderId}/shipment` | Buyer (chủ đơn) | Tracking shipment của đơn mình. | ✅ |
 | 2 | `GET /api/v1/seller/orders/{orderId}/shipment` | Seller/Shop staff/Admin | Tracking theo shop scope. | ✅ |
 | 3 | `POST /api/v1/internal/shipping/quote` | Checkout (internal, `checkout-service`) | Ước tính phí ship cho checkout, carrier mặc định `GHN`. | ✅ |
-| 4 | `POST /api/v1/internal/shipping/carrier-quotes` | Order (internal, `order-service`) | So sánh phí/ETA `GHN`/`SPX`/`J&T` cho seller. | ✅ |
+| 4 | `POST /api/v1/internal/shipping/carrier-quotes` | Order (internal, `order-service`) | So sánh phí/ETA `GHN`/`SPX`/`J&T`; thêm `MOCK` chỉ ở local/test/staging khi bật. | ✅ |
 | 5 | `POST /api/v1/internal/shipments` | Order (internal, `order-service`) | Tạo shipment. | ✅ |
 | 6 | `POST /api/v1/internal/shipments/{shipmentId}/cancel` | Order (internal, `order-service`) | Huỷ trước pickup. | ✅ |
 | 7 | `POST /api/v1/webhooks/shipping/{carrier}` | Carrier | Nhận status webhook. | ✅ (chữ ký HMAC chung, chưa theo spec carrier thật) |

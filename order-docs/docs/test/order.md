@@ -1,7 +1,15 @@
 # Test Plan — Order Service
 
-> Nguồn: `docs/lld/order.md` · `docs/api/order.md` · `docs/db/order.md` · Code: `ecommerce-taca/order-commerce-service` @ `main` (`bf512b5`, chỉ có `README.md`) · Cập nhật: `2026-11-01`
-> Trạng thái triển khai: ⏳ Chưa triển khai — tách từ Order-Commerce ngày 2026-11-01; toàn bộ nội dung là thiết kế.
+> Phase 7: `mvn -q test` đạt 41/41. Invoice integration test kiểm PENDING trước payment, ISSUED sau payment SUCCESS + CONFIRMED, PDF thật trên MinIO, download đúng buyer, từ chối buyer khác và replay chỉ có một `invoice.issued`. Kafka routing test đạt trên `invoice.events.v1`; Notification dùng `invoice_url` trỏ buyer download API. Nội dung PDF hiện dùng snapshot số tiền và dòng hàng, chưa bao gồm dữ liệu pháp lý doanh nghiệp do contract chưa cung cấp.
+
+> Phase 8 đang triển khai trên `feat/release-hardening`. V009 thêm outbox claim/backoff/DLQ và ops replay; MySQL integration test kiểm ngưỡng 10 lần lỗi, replay và hai publisher đồng thời. `mvn -q test` đạt 43/43 sau V009. Bảng ORD-API/INT/COD cần được map từng case với evidence và kiểm tra trong staging; Checkout/Gateway source chưa có để chạy contract/route thật. Chưa đóng Phase 8.
+
+> Phase 6: Order `mvn -q clean verify` đạt 39/39 với MySQL 8.4, Kafka và MinIO Testcontainers; Shipment `mvn -q clean verify` đạt 74/74. V008 áp dụng sạch; bulk ACCEPT replay và transaction từng đơn, SHIP `202→200`, Shipment delivered dedupe, CSV/XLSX signed URL download đã kiểm. Auth User pickup controller 3/3 unit tests đạt. Smoke live Order↔Shipment với MOCK: quote, ACCEPT, SHIP, replay cùng ID, signed webhook PICKED_UP→IN_TRANSIT→DELIVERED và Kafka projection thành công; một `order.shipped` và một `order.delivered`. Pickup Auth User và xác nhận Inventory dùng fixture cô lập, provider thật chưa nghiệm thu.
+
+> Phase 5: Order `mvn clean verify` đạt 32/32 với MySQL 8.4 + Kafka Testcontainers, Flyway V007; partial refund projection test bổ sung đạt 1/1; Payment `VoidCodPaymentServiceTest` đạt 2/2. Contract double Checkout kiểm cancel/recalc intent và replay; Checkout service thực chưa có repo code để chạy liên process. Seller policy CONFIRMED/PROCESSING đã được Product/Finance chốt.
+
+> Nguồn: `docs/lld/order.md` · `docs/api/order.md` · `docs/db/order.md` · Code: local `order-service` (Phase 0 bootstrap; chưa commit) · Cập nhật: `2026-12-13`
+> Trạng thái triển khai: ✅ Phase 1–4 ở phạm vi code/contract tests; Phase 3 có V004–V006, MySQL 8.4 tests cho dedupe, hủy/void nhóm COD, VNPAY refund intent, sự kiện sai thứ tự, HTTP token/retry, và Kafka Testcontainers cho Payment/Inventory → Order cùng Order outbox → broker. Chưa chạy ba service cùng một stack (smoke Phase 8); refund provider-result giữ REQUESTED cho Finance theo quyết định hiện tại. Buyer/seller read APIs Phase 4 đã có MockMvc + MySQL integration test.
 > Môi trường: Spring Boot/Java 25, JUnit 5, MockMvc, Testcontainers (MySQL 8.4, Kafka), WireMock cho service phụ thuộc
 
 | Case ID | ID cũ (Order-Commerce) |
@@ -40,7 +48,7 @@
 | ORD-API-05 | Seller list/detail own/other shop | Đúng shop scope; không rò dữ liệu. |
 | ORD-API-06 | Seller fulfill accept/ship sai transition | `409 ORDER_STATE_INVALID`; SHIP gọi Shipment với `order_code`. |
 | ORD-API-07 | Seller cancel được/không được | Policy/compensation/idempotency đúng. |
-| ORD-API-08 | `GET /orders/{id}/status` đơn COD | Timeline bắt đầu bằng `CONFIRMED`, không có `PENDING_PAYMENT`. |
+| ORD-API-08 | `GET /orders/{id}/status` đơn COD | Timeline bắt đầu bằng `PENDING_INVENTORY`, chỉ có `CONFIRMED` sau Inventory commit; không có `PENDING_PAYMENT`. |
 | ORD-API-09 | `POST /internal/orders` VNPAY | `201`; Payment nhận đúng `CreatePaymentRequest`; `payment_next_action.type=VNPAY_QR`. |
 | ORD-API-10 | `POST /internal/orders` lặp cùng key / khác body | Cùng response, Payment chỉ gọi 1 lần / `409 ORDER_IDEMPOTENCY_CONFLICT`. |
 | ORD-API-11 | `POST /internal/orders` sai bất biến tiền / thiếu token | `400 ORDER_INVALID_INPUT` / `401`. |
@@ -66,24 +74,24 @@
 
 | ID | Case | Expected |
 |---|---|---|
-| ORD-COD-01 | Đặt đơn COD, chạy job payment-timeout | Đơn **không** bị huỷ. Job chỉ quét `PENDING_PAYMENT`; đơn COD ở `CONFIRMED` nên nằm ngoài phạm vi quét. |
-| ORD-COD-02 | Đặt đơn COD, chờ quá `INVENTORY_RESERVATION_TTL` (15 phút) | Kho **không** bị nhả. Reservation đã `COMMITTED` ngay khi `order-service` tạo đơn COD, không còn `RESERVED` để hết hạn. |
-| ORD-COD-03 | Đơn COD xuất hiện ở hàng đợi seller "Chờ xác nhận" | Có mặt ngay sau checkout. Filter hàng đợi dùng `status=CONFIRMED`, không dùng `payment_status`. |
-| ORD-COD-04 | Vòng đời đầy đủ COD | `CONFIRMED → PROCESSING → SHIPPED → DELIVERED` chạy trọn vẹn mà **không** cần bất kỳ event nào từ Payment-Wallet. |
-| ORD-COD-05 | Sau `DELIVERED`, Payment phát `payment.succeeded` | `payment_status` `PENDING_COD → SUCCESS`; `OrderStatus` **giữ nguyên** `DELIVERED`, không transition thêm. |
-| ORD-COD-06 | Thứ tự event `order.confirmed` vs `order.paid` cho COD | `order.confirmed` phát khi tạo đơn; `order.paid` phát sau `DELIVERED`. Khoảng cách hai event = cả vòng đời giao hàng. |
-| ORD-COD-07 | Notification nhận `order.confirmed` của đơn COD | Email `order-success-v1` + hoá đơn gửi **ngay lúc đặt đơn**, không chờ giao hàng. |
+| ORD-COD-01 | Đặt đơn COD, chạy job payment-timeout | Job payment-timeout chỉ quét `PENDING_PAYMENT`; COD `PENDING_INVENTORY` do deadline Inventory riêng xử lý, không bị job payment-timeout chạm tới. |
+| ORD-COD-02 | Đặt đơn COD, chờ quá `INVENTORY_RESERVATION_TTL` (15 phút) | Nếu Inventory đã `COMMITTED`, kho không bị nhả do TTL; nếu commit vẫn pending, Order không xác nhận đơn và xử lý expiry/reconciliation. |
+| ORD-COD-03 | Đơn COD xuất hiện ở hàng đợi seller "Chờ xác nhận" | Chỉ có mặt sau Inventory `COMMITTED`; filter `status=CONFIRMED`, không dùng `payment_status`. |
+| ORD-COD-04 | Vòng đời đầy đủ COD | `PENDING_INVENTORY → CONFIRMED → PROCESSING → SHIPPED → DELIVERED`; chuyển đầu cần Inventory `COMMITTED`, không cần payment success. |
+| ORD-COD-05 | Sau `DELIVERED`, Payment phát `payment.cod_order_captured` với `orderId` | Chỉ đơn con đó có `payment_status` `PENDING_COD → SUCCESS`; `OrderStatus` **giữ nguyên** `DELIVERED`. `payment.succeeded` của cả group không áp lên tất cả đơn con. |
+| ORD-COD-06 | Thứ tự event `order.confirmed` vs `order.paid` cho COD | `order.confirmed` phát sau Inventory `COMMITTED`; `order.paid` chỉ phát sau `DELIVERED` và capture COD. |
+| ORD-COD-07 | Notification nhận `order.confirmed` của đơn COD | Email xác nhận chỉ gửi sau Inventory `COMMITTED`; invoice còn `PENDING` nên hoá đơn chỉ gửi sau `invoice.issued` ở Phase 7. |
 | ORD-COD-08 | Huỷ đơn COD trước khi giao | Kho hoàn lại, **không** phát sinh refund (chưa từng thu tiền), `payment_status → FAILED` theo policy. |
 | ORD-COD-09 | `shipment.failed` cho đơn COD | OrderStatus giữ `SHIPPED`, ghi timeline; không post ledger, không allocation, không payout. |
 | ORD-COD-10 | So sánh hai nhánh cùng giỏ hàng | VNPAY và COD ra cùng `grand_total`; chỉ khác `status`, `payment_status` và thời điểm capture. |
 
 ## 4. Unit test
 
-⏳ Repo chưa có test class; mọi module dưới đây là test còn thiếu.
+Các test Phase 1–6 đã có trong `order-service/src/test/java`; bảng dưới là nhóm cần tiếp tục mở rộng, không phải toàn bộ test còn thiếu.
 
 | Module | Cases |
 |---|---|
-| `OrderStateMachine` | Mọi transition hợp lệ/không hợp lệ; hai điểm vào (`PENDING_PAYMENT` cho VNPAY, `CONFIRMED` cho COD); `PAID` không phải trạng thái. |
+| `OrderStateMachine` | Mọi transition hợp lệ/không hợp lệ; hai điểm vào (`PENDING_PAYMENT` cho VNPAY, `PENDING_INVENTORY` cho COD); `PAID` không phải trạng thái. |
 | `OrderCreationService` | Kiểm bất biến tiền nhận từ Checkout; không tự tính lại. |
 | `PaymentRequestMapper` | Map đúng `CreatePaymentRequest`/`CreatePaymentOrderRequest` của Payment-Wallet. |
 | `PaymentEventParser` | Parse record camelCase của Payment-Wallet (`eventId`, `paymentId`, `checkoutGroupId`, `orderIds`…). |

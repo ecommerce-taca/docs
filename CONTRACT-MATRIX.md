@@ -1,5 +1,7 @@
 # Contract Matrix — giữa các service
 
+> Phase 5 (2026-12-14): Order cancel mutation ghi release/refund/voucher recalc intents cùng transaction; Payment-Wallet có COD void theo order con; Checkout recalculate mới có contract/double, chưa có producer code trong workspace. Seller cancel policy CONFIRMED/PROCESSING trước SHIPPED đã được chốt. Live contract giữa Order và Checkout vẫn 🟡 đến khi Checkout implementation và test liên process đạt.
+
 > Nguồn · Code đối chiếu: `user-auth-service@develop` (`7c268a0`), `Product-Catalog-Service@develop` (`6572ece`), `search-service@develop` (`13d36e3`), `inventory-service@develop` (`92c1454`), `shipment-service@develop` (`a375a41`), `payment-wallet-service@main` (`859b7b1`), `notification-service@main` (`6c6d9a2`). Cart, Checkout, Order (tách từ Order-Commerce ngày 2026-11-01), Message, Rating-Comment chưa có code nên dùng doc làm spec. · Cập nhật: 2026-11-01
 > Ký hiệu: ✅ khớp · ❌ đang hỏng luồng dữ liệu · ℹ️ khác hình thức hoặc phần chưa triển khai, giữ nguyên (nhóm B §1) · ⏳ một phía chưa có code, chưa kiểm được end-to-end. · Recheck ngoài 2026-11-01: xem §9.
 
@@ -7,7 +9,7 @@ File này liệt kê mọi contract **giữa** các service: Kafka topic/event, 
 
 ## 1. Kết luận nhanh
 
-**Nguyên tắc (chốt với team 2026-10-31):** contract mà service **đã triển khai** là chuẩn — doc và consumer theo code, không sửa lại producer đã chạy chỉ để đồng bộ hình thức. Service **chưa có code** (Cart, Checkout, Order — tách từ Order-Commerce ngày 2026-11-01 —, Message, Rating-Comment, phần Kafka của Inventory) phải theo convention đã có ở §8.
+**Nguyên tắc (chốt với team 2026-10-31):** contract mà service **đã triển khai** là chuẩn — doc và consumer theo code, không sửa lại producer đã chạy chỉ để đồng bộ hình thức. Order và Kafka Inventory đã có code trên các nhánh Phase 3 nêu ở bảng dưới; Checkout, Message và phần service chưa triển khai cần theo convention đã có ở §8.
 
 Các điểm khác nhau giữa service đã triển khai chia làm hai loại:
 
@@ -50,9 +52,11 @@ Các điểm khác nhau giữa service đã triển khai chia làm hai loại:
 | Shipment (event) | `event_id`, `schema_version`, `event_type`, `occurred_at`, `aggregate_type`, `aggregate_id`, `correlation_id?`, `causation_id?`, `payload` | snake | không có | ✅ |
 | Shipment (command vào) | `message_id`, `message_type=shipment.create`, `schema_version=1`, `correlation_id`, `causation_id?`, `occurred_at`, `payload` | snake | — | ⚠️ khác tên với command của Notification (`event_id`/`command_type`) |
 | Product Catalog (qua Debezium) | `payload` + envelope `version`, `actor_user_id`, `event_type`, `schema_version`, `occurred_at`, `aggregate_type`; key = `aggregate_id`; `event_id` ở header `id` | snake | `id`, `traceparent` | ✅ C1 (đã sửa) |
-| Payment-Wallet | record domain, ví dụ `eventId`, `occurredAt`, `paymentId`, `checkoutGroupId`, `orderIds`, `amount`, `method`, `status` | camel | `event_id`, `request_id`, `traceparent`, `tracestate` | ℹ️ C2 |
+| Payment-Wallet | record domain, ví dụ `eventId`, `occurredAt`, `paymentId`, `checkoutGroupId`, `orderIds`; COD result có `orderId` | camel | `event_id`, `event_type`, `request_id`, `traceparent`, `tracestate` | 🟡 C2; route/header unit tests và Order Kafka consumer Testcontainers đạt; chưa chạy Payment producer + Order trong cùng stack |
 | Notification (delivered/failed) | `eventId`, `outcome`, `dedupeKey`, `notificationId`, `channel`, `templateKey`, `errorCode`, `occurredAt` | camel | `event_id`, `event_type` | ℹ️ C9 |
-| Order, Checkout, Inventory, Rating, Message | theo doc: envelope snake như auth-user | snake | — | ⏳ chưa có code |
+| Inventory | payload JSON snake_case, không có envelope | snake | `event_type`, `event_id` (nhánh `feat/reservation-status-reconciliation`) | 🟡 có code, chờ Kafka test |
+| Order | envelope `event_id`, `event_type`, `schema_version`, `occurred_at`, `aggregate_type`, `aggregate_id`, `payload`; business payload snake_case | snake | `event_id`, `event_type`, `schema_version` | 🟡 nhánh Phase 3; `created` còn payload tối thiểu, cần Kafka contract test |
+| Checkout, Rating, Message | theo doc, chưa có code tương ứng trong workspace | snake | — | ⏳ |
 
 ## 3. Kafka topic / event
 
@@ -79,24 +83,27 @@ Các điểm khác nhau giữa service đã triển khai chia làm hai loại:
 | `catalog.events.v1` | `product.media_updated` | Catalog ✗ | Search ✅ | `media[0].url`/`cover_url` | ℹ️ C7 |
 | `catalog.events.v1` | `product.shop_snapshot_updated` | Catalog ✅ | Search ✅ | `payload.shop_id`, `payload.name` → update-by-query theo `shop.shop_id` | ✅ C5 (đã sửa) |
 | `inventory.events.v1` | `inventory.stock_snapshot.updated` | Inventory ⏳ (scaffold) | Catalog ✅ | `sku_id`, `product_id`, `available_qty`, `reserved_qty`, `committed_qty`, `source_version`, `as_of` | ⏳ (doc inventory đã chốt đúng tên field) |
-| `inventory.events.v1` | `inventory.reservation.*`, `inventory.adjusted` | Inventory ⏳ | Order ⏳ | — | ⏳ |
+| `inventory.events.v1` | `inventory.reservation.*`, `inventory.adjusted` | Inventory ✅ trên nhánh reconciliation | Order 🟡 consumer reservation trên nhánh Phase 3 | `reservation_id`, `order_id` khi committed, `status`; header `event_id` | 🟡 Inventory header unit test + Order Kafka broker test đạt; chưa chạy hai service cùng stack |
 | `rating.events.v1` | `rating.aggregate.updated` | Rating ⏳ | Catalog ✅, Search ✅ | `product_id`, `avg`, `count` | ⏳ (doc khớp consumer) |
-| `order.events.v1` | `order.confirmed/paid/cancelled` | Order ⏳ | Notification ✅ | `buyer.user_id`, `buyer.email`, `order_id` + placeholder top-level `order_code`, `display_name` (confirmed), `amount` (paid) | ⏳ (doc Order đã thêm field template, 2026-11-01) |
-| `order.events.v1` | `order.cancelled` | Order ⏳ | Shipment ✅ | `event_id`, `payload.order_id`, `reason`, `correlation_id?` | ⏳ (doc khớp consumer) |
-| `order.events.v1` | `order.delivered` | Order ⏳ | Rating ⏳ | `buyer`, `items[]` | ⏳ |
-| `order.events.v1` | `order.cancelled` | Order ⏳ | Inventory ⏳ (reconcile) | `payload.order_id` | ⏳ |
+| `order.events.v1` | `order.confirmed/paid/cancelled` | Order 🟡 outbox publisher; payload có buyer, order_code, display_name (confirmed), amount (paid) | Notification ✅ | `buyer.user_id`, `buyer.email`, `order_id`, `order_code`, `display_name` (confirmed), `amount` (paid) | 🟡 Order broker publish/envelope test đạt; chưa chạy Notification consumer trong cùng stack |
+| `order.events.v1` | `order.cancelled` | Order 🟡 envelope có `payload.order_id`/`reason` | Shipment ✅ theo docs, code Shipment không có trong workspace | `event_id`, `payload.order_id`, `reason`, `correlation_id?` | 🟡 chờ test với Shipment thật |
+| `order.events.v1` | `order.delivered` | Order 🟡 Phase 6 outbox | Rating ⏳ | `buyer`, `items[]` | Order MySQL consumer test đạt; chưa chạy Rating consumer thật |
+| `order.events.v1` | `order.cancelled` | Order 🟡 | Inventory 🟡 consumer nhận envelope | `payload.order_id` | 🟡 unit test consumer Inventory đạt; chưa chạy cả hai service cùng stack |
 | `order.events.v1` | `order.created`, `order.cancelled` | Order ⏳ | Message ⏳, Payment (doc, chưa có listener) | order context | ⏳ |
 | `voucher.events.v1` | `voucher.redeemed/released` | Checkout ⏳ | chưa có (analytics) | — | ⏳ (mới 2026-11-01, trước là Order-Commerce) |
-| `invoice.events.v1` | `invoice.issued` | Order ⏳ | Notification ✅ | `buyer.*`, `invoice_id`, `order_code`, `invoice_url` | ⏳ (doc Order đổi `pdf_url` → `invoice_url`, 2026-11-01) |
+| `invoice.events.v1` | `invoice.issued` | Order ✅ Phase 7 | Notification ✅ | `buyer.*`, `invoice_id`, `order_code`, `invoice_url` | Order ghi event cùng transaction ISSUED và publisher route sang invoice topic. `invoice_url` là buyer download URL private, cùng giá trị API `pdf_url`. |
+
 | `shipment.commands.v1` | `shipment.create` | Order ⏳ (doc Order chưa mô tả; Order gọi REST `POST /api/v1/internal/shipments`) | Shipment ✅ | envelope `message_*`, `payload.command_id`, `shop_order_id`, `buyer`, `from/to_address_snapshot`, `items[]` | ⏳ |
-| `shipment.events.v1` | `shipment.delivered`, `shipment.failed` | Shipment ✅ | Notification ✅, Payment ✅, Order ⏳ | `shipment_id`, `order_id`, `order_code`, `delivered_at`, `reason`, `buyer.user_id`, `buyer.email` | ✅ C15 đã sửa (shipment-service#12, `ShipmentCommandService` phát `payload.order_code`); `order-service` phải gửi `order_code` khi tạo shipment |
-| `shipment.events.v1` | `shipment.created/status_changed/cancelled/creation_pending/creation_failed` | Shipment ✅ | Order ⏳ | — | ⏳ |
+| `shipment.events.v1` | `shipment.delivered`, `shipment.failed` | Shipment ✅ | Notification ✅, Payment ✅, Order ✅ Phase 6 | `shipment_id`, `order_id`, `order_code`, `delivered_at`, `reason`, `buyer.user_id`, `buyer.email` | Order gửi `order_code`; delivered đã chạy qua Shipment webhook→Kafka→Order thật với MOCK, failed được kiểm bằng test contract. |
+| `shipment.events.v1` | `shipment.created/status_changed/cancelled/creation_pending/creation_failed` | Shipment ✅ | Order ✅ Phase 6 | `event_id`, `payload.order_id`, `shipment_id`, `tracking_code` | Created và status_changed đã chạy qua Shipment runtime thật; Order lưu `shp-<uuid>` theo public contract. Các trạng thái lỗi giữ coverage trong tests. |
 | `payment.events.v1` | `payment.created` | Payment ✅ | không ai | — | ✅ |
-| `payment.events.v1` | `payment.succeeded/failed/expired/refunded` | Payment ✗ (chỉ outbox) | Order ⏳, Notification ✅ | `event_type`, `payload.buyer`, `payment_id` | ℹ️ C2, C3, C4 |
+| `payment.events.v1` | `payment.succeeded/failed/expired/refunded` | Payment 🟡 route/outbox publisher trên nhánh Phase 3 | Order 🟡 consumer Kafka test đạt; Notification ✅ nhưng còn lệch recipient | `event_type` header; record camelCase `paymentId.value`; Notification vẫn cần recipient | 🟡 Order xử lý được; Notification contract chưa đủ |
 | `wallet.events.v1` | `wallet.allocated` | Payment ✅ | không ai | — | ✅ |
 | `wallet.events.v1` | `payout.succeeded/failed` | Payment ✗ | Notification ✅ | `buyer.*`, `payout_id` | ℹ️ C3, C4 |
 | `notification.delivered.v1` / `notification.failed.v1` | `notification.delivered/failed` | Notification ✅ | Auth-user ✗ (chưa consume) | — | ℹ️ C9 (casing) |
 | DLQ | `auth-user.events.dlq.v1`, `product-catalog.events.dlq.v1`, `search.events.dlq.v1`, `notification.events.dlq.v1`, `shipment.events.dlq.v1`, `shipment.consumer.dlq.v1`, `payment-wallet.outbox.dlq.v1` | mỗi service | ops | — | ⚠️ tên không theo một mẫu (xem §8) |
+
+Order Phase 8 bổ sung outbox claim, retry tối đa 10 lần rồi ghi `dlq_at`, ops replay giữ nguyên `event_id` và metric `order_outbox_pending`/`order_outbox_dlq`. Đây là DLQ trong MySQL Order, không phải Kafka DLQ topic. Chỉ private network được gọi `/internal/ops/outbox/{eventId}/replay` với `ORDER_OPS_TOKEN`.
 
 ## 4. REST gọi chéo và Gateway
 
@@ -106,14 +113,14 @@ Các điểm khác nhau giữa service đã triển khai chia làm hai loại:
 | Order → Shipment | `POST /api/v1/internal/shipping/carrier-quotes` (façade `GET /seller/orders/{id}/shipment/carriers`) | khớp shape `QuoteService.compare` (`order-docs` api §3.6) | `QuoteController` | ✅ |
 | Order → Shipment | `POST /api/v1/internal/shipments` | body đủ field `CreateShipmentRequest` (`buyer_email` bắt buộc, `cod_amount`, `order_code`) — `order-docs` api §3.4 | `ShipmentController` | ✅ |
 | Checkout → Inventory | `POST /internal/inventory/reservations` (mỗi đơn con một reservation, `order_intent_id = order_id`), `…/{id}/release` (chỉ khi chưa có đơn) | khớp doc Inventory | chưa có code | ⏳ |
-| Order → Inventory | `POST /internal/inventory/reservations/{id}/commit|release` | khớp doc Inventory | chưa có code | ⏳ |
-| Order → Payment | `POST /api/v1/payments`, `POST /api/v1/payments/{id}/refunds` | khớp `CreatePaymentRequest`; `order-service` là caller `InternalService.ORDER_COMMERCE` duy nhất | `PaymentController` | ✅ |
+| Order → Inventory | `POST /internal/inventory/reservations/{id}/commit|release`; `GET /internal/inventory/reservations/{id}` khi mất response | Order Phase 3 gọi bằng `Idempotency-Key` cố định và `X-Internal-Service-Token`, đối soát trạng thái thật sau timeout | Commit/release ở `develop`; GET ở `feat/reservation-status-reconciliation`; test Inventory GET/token, Order HTTP token/retry và Kafka broker đạt; chưa chạy hai service cùng stack | 🟡 |
+| Order → Payment | `POST /api/v1/payments`, `GET /api/v1/payments/{id}`, `POST /api/v1/payments/{id}/refunds`, `GET /api/v1/payments/refunds/{refundId}`, `POST /api/v1/payments/{id}/cod/void` | Order dùng `ORDER_COMMERCE` token; refund `REQUESTED` do Finance đối soát; COD void chỉ khi group hủy trước capture | `PaymentController` trên `feat/order-payment-events` | 🟡 chưa chạy hai service cùng stack và provider refund |
 | Checkout → Cart | `GET /internal/carts/{buyerUserId}`, `POST /internal/carts/{buyerUserId}/checked-out` | `cart-docs` api §3.5–3.6 | chưa có code | ⏳ |
 | Checkout → Order | `POST /internal/orders`, `GET /internal/orders?checkout_group_id=` | `order-docs` api §3.7–3.8 | chưa có code | ⏳ |
 | Order → Checkout | `POST /internal/checkout-groups/{id}/recalculate` | `checkout-docs` api §3.4 | chưa có code | ⏳ |
 | Cart → Product | `GET /products/{productId}` (batch không có `skus[]`, không dùng) | khớp | Catalog ✅ | ✅ |
 | Checkout → Product | `GET /products/{productId}` (giá SKU, SKU active, `tax_rate_bps`) | `checkout-docs` lld §6.3–6.4 | Catalog ✅ | ✅ |
-| Checkout, Order → Auth-user | `GET /api/v1/internal/shops/{shopId}/pickup-address` | `auth-user-docs` api §3.52 | `user-auth-service` PR #116 | ✅ |
+| Checkout, Order → Auth-user | `GET /api/v1/internal/shops/{shopId}/pickup-address` | `auth-user-docs` api §3.52 | `user-auth-service` PR #116; internal token theo contract Auth User | ✅ |
 | Product Catalog → Auth-user | `GET /api/v1/internal/shops/{shopId}/snapshot` | `auth-user-docs` (BUG-058 fallback) | Local fix branch (pending PR approval) | ✅ |
 | Gateway → Auth-user | `/api/v1/locations/vn/**` | Đã thêm vào route table | `VietnamLocationController` (permitAll) | ✅ |
 | Gateway → mọi upstream | `/api/v1/...` | route table | Catalog (`GLOBAL_PREFIX=api/v1`), Search, Notification, Auth, Payment, Shipment đều có prefix `/api/v1` | ✅ |
@@ -160,7 +167,7 @@ Prefix theo service là thống nhất. Hình dạng `error` gần khớp; Payme
 
 ## 8. Convention cho phần chưa triển khai
 
-Áp dụng cho Cart, Checkout, Order, Message, Rating-Comment, Kafka của Inventory và event mới của service đang có. Không dùng để sửa lại code đã chạy.
+Áp dụng cho event mới của Cart, Checkout, Order, Message, Rating-Comment, Inventory và service đang có. Với producer đã chạy, đối chiếu format thực tế ở §2 trước khi sửa consumer hoặc mở rộng schema.
 
 1. **Event mới:** dùng envelope như auth-user/shipment: `event_id`, `event_type`, `schema_version`, `occurred_at` (ISO-8601 UTC), `aggregate_type`, `aggregate_id`, `payload`, field snake_case. Riêng Payment-Wallet giữ format record đang dùng cho event của nó.
 2. **Command tới Notification:** đúng `NotificationCommandSchema` (auth-user đang dùng). **Command tới Shipment:** đúng envelope `message_id`/`message_type=shipment.create` của Shipment.
@@ -196,7 +203,7 @@ Order-Commerce (chưa có code) được tách thành `cart-service` (`cart-docs
 
 | # | Điểm kiểm | Kết luận | Xử lý trong doc |
 |---|---|---|---|
-| S01 | Payment-Wallet chỉ cho một internal caller `InternalService.ORDER_COMMERCE` gọi `POST /payments` và refund (`InternalCallerPolicy`). | Nếu Checkout gọi Payment thì Payment phải sửa code. | Mọi lời gọi Payment đặt ở `order-service` (tạo payment ngay khi nhận `POST /internal/orders`); `order-service` mang identity `ORDER_COMMERCE`. |
+| S01 | Payment-Wallet chỉ cho một internal caller `InternalService.ORDER_COMMERCE` gọi `POST /payments` và refund (`InternalCallerPolicy`). | Nếu Checkout gọi Payment thì Payment phải sửa code. | Mọi lời gọi Payment đặt ở `order-service`; Phase 2 lưu order và trả `RETRY_LATER` cho VNPAY, Phase 3 mới gọi Payment và trả QR thật; `order-service` mang identity `ORDER_COMMERCE`. |
 | S02 | Topic `order.events.v1`, `invoice.events.v1`, tên event, field top-level cho Notification. | Notification/Shipment không ràng buộc tên producer. | Giữ nguyên, `order-service` là producer. |
 | S03 | Shipment `CreateShipmentRequest` bắt buộc `buyer_email` (`@Email`), `cod_amount`, `shipping_fee`, `currency`… — doc Order cũ chỉ nhắc `carrier`, `order_code`. | Order thiếu field sẽ bị `400`. | `order-docs` api §3.4 thêm bảng map đủ field; `orders.buyer_email` NOT NULL. |
 | S04 | Gateway route `GET /seller/orders/{id}/shipment/carriers` → `shipment`, nhưng Shipment ghi đây là façade của Order và không có route này; doc Order cũ cũng thiếu endpoint. | Seller gọi carrier list sẽ `404`. | Gateway route sang `order-service`; thêm endpoint #9 vào `order-docs` api §3.6 (shape theo `QuoteService.compare`). |

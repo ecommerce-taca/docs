@@ -1,7 +1,7 @@
 # LLD — Payment-Wallet Service
 
-> Nguồn: `docs/api/payment-wallet.md` · `docs/db/payment-wallet.md` · ADR-001…004 trong service repo · Code: `ecommerce-taca/payment-wallet-service` @ `main` (`859b7b1`) · Cập nhật: `2026-10-31`
-> Trạng thái triển khai: 🟡 Triển khai một phần — payment/refund/webhook/COD capture, allocation/ledger, admin finance đã có code; payout chỉ có domain/service (chưa có API); outbox chỉ publish `payment.created` và `wallet.allocated`.
+> Nguồn: `docs/api/payment-wallet.md` · `docs/db/payment-wallet.md` · ADR-001…004 trong service repo · Code source: `payment-wallet-service` · Cập nhật: `2026-12-14`
+> Trạng thái triển khai: Payment result/COD per-order events, VNPAY expiry, refund status/COD void, seller wallet/ledger/revenue, admin finance và operational endpoints đã có runtime. Refund provider result do Finance đối soát; seller payout vẫn bị production-gate theo ADR-003.
 > Tech stack: Java 25 · Spring Boot · MySQL 8.4 (Flyway `V001`–`V021`) · Kafka (transactional outbox) · VNPAY sandbox adapter · COD · port local `8086`
 
 ## 1. Phạm vi
@@ -111,7 +111,7 @@ Callback duplicate trả ACK an toàn; callback sai signature/amount không đ�
 ### 3.3 COD
 
 - Create payment với method `COD` tạo `PENDING_COD`; không gọi VNPAY.
-- **`PENDING_COD` không chặn fulfillment.** `order-service` cho đơn COD vào `CONFIRMED` ngay khi tạo đơn và không chờ event nào từ Payment-Wallet để giao hàng (xem `order-docs/docs/lld/order.md` §3.1). Payment-Wallet **không** phát `payment.succeeded` tại thời điểm đặt đơn COD, và `order-service` **không** chờ event đó.
+- **`PENDING_COD` không chặn fulfillment sau khi Inventory commit.** `order-service` tạo COD ở `PENDING_INVENTORY`, ghi commit intent, gọi Inventory commit sau transaction và chỉ chuyển `CONFIRMED` khi Inventory trả `COMMITTED`. Order không chờ `payment.succeeded` để giao hàng; event đó chỉ đến sau khi thu COD lúc giao thành công.
 - Capture: khi nhận `shipment.delivered` (hoặc collection event tương đương từ carrier adapter), Payment transition `PENDING_COD → SUCCESS`, post ledger và phát `payment.succeeded`. Đây là **sau** khi order đã `DELIVERED`, nên event này chỉ phục vụ đối soát/settlement, không mở luồng giao hàng. **Amount capture = `grand_total` của order (gồm `shipping_fee`)**: carrier thu hộ cả tiền hàng lẫn phí ship; Payment hạch toán phần phí ship vào shipment payable (xem §3.4), không credit seller phần phí.
 - `shipment.failed` hoặc order cancelled trước khi giao: `PENDING_COD → FAILED` (enum PaymentStatus **không có** `CANCELLED` — chốt dùng `FAILED`), không post ledger, không tạo allocation.
 - COD failure/cancel không tạo seller payout; exact cash collection event cần Shipment/Finance contract.
@@ -127,6 +127,9 @@ Callback duplicate trả ACK an toàn; callback sai signature/amount không đ�
 - Ledger posting atomic: buyer clearing/payment account, platform revenue/tax payable, seller pending wallet, shipment payable (phí ship — posting riêng từ buyer clearing sang shipment payable, không đi qua allocation của shop).
 - Payout chỉ dùng available seller balance, reserve amount trước khi gọi bank adapter; duplicate payout key không double debit.
 - Refund tạo refund intent; reverse allocation/ledger theo amount không vượt captured và trạng thái policy.
+- `ExpireVnpayPaymentsService` quét VNPAY attempt `PENDING` quá `expires_at` khi bật `app.payment.expiry.enabled=true`, đổi attempt/payment và ghi `payment.expired` vào outbox trong **một transaction**. Webhook VNPAY thành công có chữ ký hợp lệ đến sau local expiry vẫn được capture, ghi `payment.succeeded`; Order đã hủy sẽ lập refund intent. Webhook thất bại đến sau expiry là duplicate. Nếu webhook mất hẳn, Finance vẫn cần đối soát provider; job không chứng minh provider chưa thu tiền.
+- Chưa có contract/API sandbox cho gửi refund và nhận kết quả từ VNPAY. Theo quyết định hiện tại, Payment giữ refund ở `REQUESTED` để Finance đối soát; Order chỉ poll trạng thái qua `GET /api/v1/payments/refunds/{refundId}`. Không tạo kết quả `SUCCESS` từ Order hoặc từ HTTP response `202` của refund request.
+- Khi Order hủy **toàn bộ** group COD trước fulfillment vì stock failure, `POST /api/v1/payments/{paymentId}/cod/void` đánh dấu từng child COD chưa capture là `FAILED`, rồi aggregate `FAILED`; duplicate trả lại `FAILED`. Nếu một child đã capture hoặc state không còn `PENDING_COD`, endpoint từ chối để Finance đối soát thay vì xóa tiền đã thu. Order có `payment_cod_void_intents` V006 để retry lệnh này.
 
 ## 4. Hằng số & cấu hình
 
@@ -170,16 +173,18 @@ Payment `PENDING → SUCCESS/FAILED/EXPIRED`; `PENDING_COD → SUCCESS` (capture
 
 Mọi domain event được ghi vào `outbox_events` trong cùng transaction. Payload là bản serialize JSON của record domain (field camelCase như `eventId`, `occurredAt`, `paymentId`…); header outbox mang `event_id`, `request_id`, `traceparent`, `tracestate`. Kafka key = `aggregate_id`. Value Kafka chính là record đó — **không** có envelope `event_id`/`event_type`/`occurred_at`/`payload` (snake_case) như auth-user, shipment, product-catalog; đây là format đã triển khai, consumer (Notification, Order) phải parse theo format này khi Payment-Wallet route thêm event. Xem `CONTRACT-MATRIX.md` §2, §8.
 
-**Chỉ hai event được `KafkaTopicRouter` route ra Kafka.** Các event còn lại nằm trong outbox, không có topic, chưa consumer nào nhận được.
+`KafkaTopicRouter` trên implementation route `payment.created`, các result events và hai COD order events sang `payment.events.v1`; `wallet.allocated` sang `wallet.events.v1`. Event `refund.*`/`payout.*` vẫn nằm trong outbox.
 
 | Event | Payload (field record) | Topic | Trạng thái |
 |---|---|---|---|
 | `payment.created` | `eventId, occurredAt, paymentId, checkoutGroupId, orderIds, amount, method, status` | `payment.events.v1` | ✅ |
 | `wallet.allocated` | `eventId, occurredAt, walletId, orderId, shopId, grossAmount, commissionAmount, taxAmount, sellerNetAmount` | `wallet.events.v1` | ✅ |
-| `payment.succeeded` | `eventId, occurredAt, paymentId, capturedAmount` | — | 🟡 Chỉ ghi outbox, chưa route |
-| `payment.failed` | `eventId, occurredAt, paymentId, failureCode` | — | 🟡 Chỉ ghi outbox |
-| `payment.expired` | `eventId, occurredAt, paymentId` | — | 🟡 Chỉ ghi outbox; chưa có job tự expire |
-| `payment.refunded` | `eventId, occurredAt, paymentId, refundAmount, newStatus` | — | 🟡 Chỉ ghi outbox |
+| `payment.succeeded` | `eventId, occurredAt, paymentId, capturedAmount` | `payment.events.v1` | 🟡 Publisher đã được triển khai; xác minh end-to-end cần Kafka integration test |
+| `payment.failed` | `eventId, occurredAt, paymentId, failureCode` | `payment.events.v1` | 🟡 Publisher đã được triển khai; xác minh end-to-end cần Kafka integration test |
+| `payment.expired` | `eventId, occurredAt, paymentId` | `payment.events.v1` | 🟡 Publisher đã được triển khai; expiry job được điều khiển bằng cấu hình |
+| `payment.refunded` | `eventId, occurredAt, paymentId, refundAmount, newStatus` | `payment.events.v1` | 🟡 Publisher đã được triển khai; xác minh end-to-end cần Kafka integration test |
+| `payment.cod_order_captured` | `eventId, occurredAt, paymentId, orderId, capturedAmount` | `payment.events.v1` | 🟡 Mới bổ sung; Order chỉ cập nhật projection của đúng order COD đã giao thành công |
+| `payment.cod_order_failed` | `eventId, occurredAt, paymentId, orderId, failureCode` | `payment.events.v1` | 🟡 Mới bổ sung; Order chỉ cập nhật projection của đúng order COD giao thất bại |
 | `refund.requested` / `refund.succeeded` / `refund.failed` | `eventId, occurredAt, refundId, paymentId` + `amount` (requested/succeeded) hoặc `failureCode` (failed) | — | 🟡 Chỉ ghi outbox |
 | `payout.requested` / `payout.succeeded` / `payout.failed` | `eventId, occurredAt, payoutId, shopId, amount`; succeeded thêm `status, providerReference`; failed thêm `status, failureCode` | — | 🟡 Chỉ ghi outbox; chưa có API payout |
 | `settlement.batch.completed` | `eventId, occurredAt, settlementBatchId, totalReleased` | — | 🟡 Chỉ ghi outbox |
@@ -214,6 +219,6 @@ Danh sách đầy đủ mã code đang trả và mã dự phòng: xem `docs/api/
 | 5 | Refund initiation do Order/Admin gọi Payment; **return/dispute workflow ngoài v1** — sẽ do service `dispute` (v1.1) điều phối, gọi cùng contract `POST /payments/{paymentId}/refunds`. Trong v1 refund chỉ khởi tạo thủ công qua `/admin/payments` hoặc Order. | Ảnh hưởng API/permission. | Product/Finance |
 | 6 | Phạm vi Admin/back-office đã chốt (2026-09-18): Fees/Taxes, Finance, Seller settlement, Settlement batches phục vụ qua `/api/v1/admin/**` **trên service này**, không tách microservice. `dispute`/`campaign` là service v1.1. | Nếu tách service admin gộp phải chuyển ownership fee/tax/settlement. | Architecture + Finance |
 | 7 | Cơ chế kích hoạt settlement batch (scheduled job theo cửa sổ hoàn tiền vs. event `order.completed` — **ghi chú: `order.completed` hiện không tồn tại**, `order-service` không phát event này; nếu chọn hướng event phải mở rộng contract order trước) và độ dài cửa sổ chưa chốt. Admin screen chỉ giám sát + `retry` batch `FAILED`. | Ảnh hưởng thời điểm `pending → available` và SLA payout. | Finance + Order owner |
-| 8 | Chỉ `payment.created` và `wallet.allocated` được publish ra Kafka; `payment.succeeded/failed/expired/refunded`, `refund.*`, `payout.*`, `settlement.batch.completed` chỉ nằm trong outbox. | Notification/Order không nhận được kết quả thanh toán qua Kafka. | Payment-Wallet |
+| 8 | Implementation đã route `payment.succeeded/failed/expired/refunded` và event kết quả COD theo từng order; `refund.*`, `payout.*`, `settlement.batch.completed` vẫn chỉ ở outbox. | Order có thể nhận kết quả thanh toán, nhưng Notification vẫn thiếu recipient và cần test Kafka end-to-end. | Payment-Wallet |
 | 9 | Payload event không có recipient (`buyer.email`, `owner_user_id`, `owner_email`). | Notification không gửi được email payment/payout. | Payment-Wallet + Auth User (ADR-003) |
 | 10 | Không có scheduled job tự expire payment VNPAY sau 15 phút. | Payment `PENDING` treo; Inventory reservation không được giải phóng theo payment. | Payment-Wallet |

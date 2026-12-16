@@ -1,6 +1,8 @@
 # API Spec — Payment-Wallet Service
 
-> Nguồn: `docs/lld/payment-wallet.md` · `docs/db/payment-wallet.md` · ADR-001…004 trong service repo · Code: `ecommerce-taca/payment-wallet-service` @ `main` (`859b7b1`) · Cập nhật: `2026-10-31`
+> COD child void: `POST /api/v1/payments/{paymentId}/cod/orders/{orderId}/void` cho Order Service: yêu cầu Order internal token, `Idempotency-Key`, `X-Request-ID`; fail đúng child COD còn pending, phát `payment.cod_order_failed`, replay child đã FAILED trả lại `FAILED`. Child đã capture không được void. Endpoint void toàn group vẫn dành cho bù trừ toàn nhóm.
+
+> Nguồn: `docs/lld/payment-wallet.md` · `docs/db/payment-wallet.md` · ADR-001…004 trong service repo · Code source: `payment-wallet-service` · Cập nhật: `2026-12-14`
 > Trạng thái triển khai: 🟡 Triển khai một phần — payment/refund, seller wallet/ledger/revenue, admin finance, health/Prometheus đã có code; `GET /seller/revenue/export`, `GET /seller/payouts` chưa có, `POST /seller/payouts` bị chặn theo ADR-003.
 > Base path: `/api/v1` (business/admin) · health và `/prometheus` ở `/` · VNPAY sandbox + COD
 
@@ -8,7 +10,7 @@
 
 | Mục | Quy định |
 |---|---|
-| Auth | Buyer/seller/admin JWT qua Gateway. Payment-Wallet đọc actor context do Gateway inject. Internal caller `ORDER_COMMERCE` (enum `InternalService` trong code; từ 2026-11-01 là `order-service`, xem `order-docs/docs/lld/order.md` §1.1) được kiểm tra bằng `InternalCallerPolicy`; transport production để populate `InternalCallerContext` vẫn là contract mở, không tự suy diễn header service-auth mới. |
+| Auth | Buyer/seller/admin JWT qua Gateway. Payment-Wallet đọc actor context do Gateway inject. Internal caller `ORDER_COMMERCE` (`order-service`) gửi `X-Internal-Service-Token` khớp secret `PAYMENT_ORDER_INTERNAL_TOKEN`; Payment kiểm token constant-time rồi populate `InternalCallerContext`. Token rỗng/sai không cấp internal identity. Chỉ cho phép header này trên mạng service nội bộ. |
 | Actor context | Đọc `X-User-ID`, `X-User-Roles`, `X-User-Permissions`, `X-User-Shop-Scope` do Gateway inject. |
 | Seller scope | Seller Finance suy ra shop từ actor context. Một seller actor phải có đúng một shop trong `shopScope`; seller APIs không nhận `shop_id` từ query/body để chọn shop. |
 | Request ID | `X-Request-ID` bắt buộc ở các business/admin HTTP APIs hiện đã expose theo contract tương ứng. Gateway tạo/propagate. |
@@ -22,14 +24,14 @@
 
 ### 1.1 Phạm vi đã triển khai
 
-Phase 6 triển khai và kiểm thử:
+Payment và refund APIs đã triển khai và kiểm thử:
 
 - `POST /api/v1/payments`
 - `GET /api/v1/payments/{paymentId}`
 - `POST /api/v1/payments/webhook`
 - `POST /api/v1/payments/{paymentId}/refunds`
 
-Phase 7 triển khai và kiểm thử:
+Seller finance APIs đã triển khai và kiểm thử:
 
 - `GET /api/v1/seller/wallet`
 - `GET /api/v1/seller/wallet/ledger`
@@ -43,7 +45,7 @@ Các target endpoint seller chưa được runtime expose:
 
 `POST /seller/payouts` bị production-gate vì các contract payout quan trọng vẫn OPEN theo ADR-003.
 
-Phase 8 triển khai Admin Finance runtime APIs:
+Admin Finance runtime APIs đã triển khai:
 
 - reconciliation;
 - fee configuration;
@@ -51,7 +53,7 @@ Phase 8 triển khai Admin Finance runtime APIs:
 - settlement read/retry;
 - finance summary/export.
 
-Phase 9 triển khai operational surfaces:
+Operational surfaces đã triển khai:
 
 - `GET /health/live`
 - `GET /health/liveness`
@@ -59,7 +61,7 @@ Phase 9 triển khai operational surfaces:
 - `GET /health/readiness`
 - `GET /prometheus`
 
-Phase 9 không tạo `/api/v1/admin/operations`.
+Service không tạo `/api/v1/admin/operations`.
 
 ## 2. Danh sách endpoint
 
@@ -131,7 +133,7 @@ Ràng buộc:
 - VNPAY có `expires_at` do service tính;
 - COD có `expires_at = null`.
 
-> Theo ADR-002, `orders[]` trong request hiện tại là implementation debt. Canonical contract tương lai sẽ dùng authoritative Order snapshot thay vì tin allocation do caller gửi. Phase 6 không tự triển khai `OrderSnapshotPort` khi upstream contract chưa hoàn tất.
+> Theo ADR-002, `orders[]` trong request hiện tại là implementation debt. Canonical contract tương lai sẽ dùng authoritative Order snapshot thay vì tin allocation do caller gửi. Không tự triển khai `OrderSnapshotPort` khi upstream contract chưa hoàn tất.
 
 Request example:
 
@@ -356,6 +358,10 @@ Response `202 Accepted`:
 
 Tạo refund request không đồng nghĩa refund đã thành công.
 
+`POST /api/v1/payments/{paymentId}/cod/void` yêu cầu `ORDER_COMMERCE` internal token, `Idempotency-Key` và `X-Request-ID`. Chỉ dùng khi Order hủy toàn bộ checkout group COD vì stock failure trước fulfillment. Payment phải là COD `PENDING_COD` và chưa capture bất kỳ child nào. Payment chuyển từng child pending sang `FAILED` (`ORDER_CANCELLED`), ghi `payment.cod_order_failed` cho từng child và aggregate `payment.failed` nếu toàn nhóm fail, cùng transaction với outbox. Gọi lặp khi đã `FAILED` trả `200` với `data.payment_id,status=FAILED`; state khác bị từ chối. Order giữ void intent và retry cùng key sau timeout.
+
+`GET /api/v1/payments/refunds/{refundId}` chỉ cho internal caller `ORDER_COMMERCE` tra cứu trạng thái refund; yêu cầu `X-Request-ID` và internal service token. Response `200` có `data.refund_id`, `payment_id`, `amount`, `currency`, `status` (`REQUESTED`, `PROCESSING`, `SUCCESS`, `FAILED`, `CANCELLED`). Order dùng endpoint này để đối soát refund intent sau khi POST trả `202` hoặc mất phản hồi. Endpoint không tự xác nhận tiền đã hoàn; `ProcessRefundResultService` chỉ được gọi từ luồng xác minh kết quả provider/finance, không trao quyền ghi kết quả cho Order.
+
 State payment chỉ chuyển:
 
 - `PARTIALLY_REFUNDED`, hoặc
@@ -379,7 +385,7 @@ Errors chính:
 
 ### 3.5 Seller wallet/ledger/revenue
 
-Phase 7 runtime hiện implement:
+Seller Finance runtime hiện có:
 
 - `GET /seller/wallet`;
 - `GET /seller/wallet/ledger`;
@@ -596,7 +602,7 @@ Target contract:
 Runtime status:
 
 - target contract được giữ trong tài liệu;
-- endpoint chưa được implement/expose trong Phase 7 hiện tại;
+- endpoint chưa được implement/expose trong runtime hiện tại;
 - không fabricate `export_url`;
 - không coi local temp file là production signed-download contract.
 
@@ -765,9 +771,9 @@ Các endpoint sau không được expose mặc định:
 Production deployment nên giới hạn access endpoint này cho monitoring
 infrastructure phù hợp.
 
-Phase 9 không tạo custom controller để expose Prometheus.
+Service không tạo custom controller để expose Prometheus.
 
-Phase 9 cũng không tạo:
+Operational runtime cũng không tạo:
 
 `/api/v1/admin/operations`
 
@@ -777,7 +783,7 @@ hoặc:
 
 ### 3.8 Admin finance back-office (`FINANCE_OPS`)
 
-> Phase 8 runtime contract.
+> Runtime contract cho Admin Finance.
 
 Các nhóm API runtime:
 
@@ -993,7 +999,7 @@ Các code ở mục này không đồng nghĩa endpoint tương ứng đã đư�
 | 10 | Seller payout history | Target endpoint có trong API inventory nhưng runtime chưa implement. |
 | 11 | Settlement trigger/eligibility | Hold window, eligible timestamp và upstream trigger để tạo settlement batch mới vẫn OPEN theo ADR-003. Production `SettlementCandidatePort` và `RunSettlementUseCase` tiếp tục không được wire. Admin retry semantics cho persisted `FAILED` batch đã được resolve và runtime endpoint đã implement. |
 | 12 | Admin finance summary export storage scaling | Runtime hiện dùng temporary in-process storage. Multi-instance deployment có thể thay bằng shared object storage mà không thay đổi application/API contract. |
-| 13 | External tracing backend | Phase 9 implement W3C trace propagation nhưng chưa yêu cầu Tempo/Zipkin/Jaeger/OpenTelemetry Collector exporter. |
+| 13 | External tracing backend | W3C trace propagation nhưng chưa yêu cầu Tempo/Zipkin/Jaeger/OpenTelemetry Collector exporter. |
 | 14 | Monitoring deployment topology | `/prometheus` runtime endpoint đã có; production scrape network/access policy thuộc deployment hardening. |
 
 ### 5.2 Giả định nghiệp vụ

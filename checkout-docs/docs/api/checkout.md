@@ -161,7 +161,7 @@ Response `201` — **VNPAY** (chờ thanh toán):
 Response `201` — **COD** (đơn chốt ngay):
 
 ```json
-{"data":{"checkout_group_id":"group-2","orders":[{"order_id":"order-2","order_number":"TC-20260830-0002","shop_id":"shop-1","status":"CONFIRMED","reservation_id":"reservation-2","payment_status":"PENDING_COD"}],"payment_next_action":{"type":"NONE"},"reservation_expires_at":null},"meta":{"request_id":"01912f82"}}
+{"data":{"checkout_group_id":"group-2","orders":[{"order_id":"order-2","order_number":"TC-20260830-0002","shop_id":"shop-1","status":"PENDING_INVENTORY","reservation_id":"reservation-2","payment_status":"PENDING_COD"}],"payment_next_action":{"type":"NONE"},"reservation_expires_at":"2026-08-30T09:15:00Z"},"meta":{"request_id":"01912f82"}}
 ```
 
 | Field | VNPAY | COD |

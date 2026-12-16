@@ -1382,6 +1382,8 @@ Quyền: Public · Response: `200` danh sách `{code, name}`. Danh mục 2 cấp
 
 Đóng CONTRACT-MATRIX S12. Dữ liệu đã có sẵn: `shops.warehouse_snapshot` do seller lưu ở `PUT /seller/onboarding/warehouse` (§3.22, `UpdateSellerWarehouseService`). Endpoint chỉ **đọc** snapshot đó ra cho service nội bộ; không đổi endpoint hay event nào đang có.
 
+Triển khai trong `auth-user-service` nhánh `feat/order-pickup-address`: controller đọc `ShopRepository.findByIdAndDeletedAtIsNull`, kiểm token `AUTH_USER_INTERNAL_TOKEN`, trả snapshot kho hoặc `SHOP_WAREHOUSE_MISSING`. `order-service` dùng route này cho carrier quote và SHIP; hai service phải cấu hình cùng giá trị token nội bộ.
+
 Quyền: Internal. Header `X-Internal-Service-Token` khớp `AUTH_USER_INTERNAL_TOKEN`; chỉ `checkout-service` (quote phí ship lúc preview/place) và `order-service` (carrier quote + tạo shipment) được gọi. Gateway không route `/api/v1/internal/**`. Response: `200`
 
 ```json

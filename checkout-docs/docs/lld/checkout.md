@@ -266,7 +266,8 @@ Kiểm tra bước 2: `raw_A = 200000 × 500000/900000 = 111111,11` → `floor` 
 Trạng thái khởi tạo của đơn theo payment method do `order-service` quyết định (`order-docs/docs/lld/order.md` §3.1):
 
 - **VNPAY**: đơn `PENDING_PAYMENT`, payment `PENDING`; reservation giữ `RESERVED`, `order-service` commit khi nhận `payment.succeeded`.
-- **COD**: đơn `CONFIRMED` ngay, payment `PENDING_COD`; `order-service` commit reservation ngay trong lời gọi `POST /internal/orders`.
+- **COD**: Order lưu `PENDING_INVENTORY` và commit intent; chỉ trả/trở thành `CONFIRMED` sau khi Inventory xác nhận `COMMITTED`. Checkout không suy ra đã giữ kho chắc chắn từ việc order tồn tại; xử lý response pending theo contract Order.
+- **COD**: đơn bắt đầu `PENDING_INVENTORY`, payment `PENDING_COD`; `order-service` commit ngay bằng cùng key, chỉ `CONFIRMED` sau Inventory `COMMITTED`.
 
 > **Vì sao COD không đi qua `PENDING_PAYMENT`:** với COD tiền chỉ thu khi giao hàng, nên `payment.succeeded` chỉ tới **sau** `DELIVERED`. Nếu để đơn COD ở `PENDING_PAYMENT` thì đơn không bao giờ tới `PROCESSING`/`SHIPPED`, bị job timeout huỷ và bị nhả kho khi hết `INVENTORY_RESERVATION_TTL`.
 

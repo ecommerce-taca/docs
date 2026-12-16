@@ -1,7 +1,9 @@
 # Database — Order Service
 
-> Nguồn: `docs/lld/order.md` · `docs/api/order.md` · HLD `EcommercePlatform-v4(6).excalidraw` · Code: `ecommerce-taca/order-commerce-service` @ `main` (`bf512b5`, chỉ có `README.md`) · Cập nhật: `2026-11-01`
-> Trạng thái triển khai: ⏳ Chưa triển khai — tách từ Order-Commerce ngày 2026-11-01; toàn bộ nội dung là thiết kế.
+> Migration V007 bổ sung `voucher_recalc_requests.request_snapshot/response_snapshot` để retry cùng body/key sau timeout và bảng `payment_cod_order_void_intents` để void từng COD child theo order. Cancel transaction ghi history, outbox, release/refund/void/recalc intents cùng trạng thái Order. V008 lưu reconciliation intent cho Shipment; V009 bổ sung lease, lịch retry và trạng thái dead-letter cho outbox publisher.
+
+> Nguồn: `docs/lld/order.md` · `docs/api/order.md` · HLD `EcommercePlatform-v4(6).excalidraw` · Code source: `order-service` · Cập nhật: `2026-12-14`
+> Trạng thái triển khai: Flyway migrations V001–V009 là schema hiện hành cho Order, idempotency, payment/inventory/shipment intents, cancellation, invoice và outbox retry/replay. Migration đã được kiểm tra với MySQL 8.4 theo pipeline của repository.
 > Baseline: MySQL 8.4/InnoDB · database riêng `orderdb`
 
 > Đối chiếu `database.html` (2026-12-12): đây là danh sách **field được đặt tên** trong thiết kế, chưa phải DDL hoàn chỉnh. Diagram đánh dấu `UNSPECIFIED` khi Markdown chưa cho SQL type, độ dài, nullability hoặc vai trò key; không suy diễn các thuộc tính đó thành quyết định đã chốt.
@@ -52,7 +54,7 @@ Không còn bảng giỏ hay `vouchers`/`voucher_redemptions` (đã sang `cart-s
 | `payment_status` | VARCHAR(32) | N | `PaymentStatusProjection`. |
 | `payment_id` | BINARY(16) | Y | Payment-Wallet reference; `null` khi tạo payment lỗi. |
 | `address_snapshot` | JSON | N | Không log raw. |
-| `reservation_id` | BINARY(16) | Y | Inventory reference, riêng cho từng đơn (không dùng chung trong group). Không có cột nào trong bảng hiện mô tả kết quả commit đang retry; `status=CONFIRMED` không chứng minh reservation đã commit. |
+| `reservation_id` | BINARY(16) | Y | Inventory reference, riêng cho từng đơn. COD `PENDING_INVENTORY` có intent tương ứng; chỉ chuyển `CONFIRMED` sau commit thành công. |
 | `shipment_id`, `shipment_status`, `carrier`, `tracking_code` | Chưa định nghĩa riêng từng cột | Y | Shipment projection; không ghi `SHIPPED` khi Shipment chỉ trả `202 PENDING_RECONCILIATION`. Type/độ dài cần chốt trước migration. |
 | `cancellation_reason` | VARCHAR(32) | Y | `CancellationReason`. |
 | `created_at/placed_at/updated_at/delivered_at` | DATETIME(6) | Chưa tách theo cột | UTC; xác định nullability/default của từng cột trước migration. |
@@ -87,7 +89,7 @@ Bất biến: `Σ discount_amount (PLATFORM, SHOP) = orders.discount` và `disco
 
 `id`, `order_id` unique, `invoice_number` unique, `status` (`PENDING/ISSUED/VOIDED`), `total_amount`, `tax_breakdown` JSON, `pdf_url` nullable (event dùng tên `invoice_url`), `issued_at`, timestamps. Không lưu payment credential.
 
-Invoice được tạo `PENDING`; trigger/chủ thể chuyển `ISSUED` và PDF provider còn mở. `timestamps` chưa nêu tên cột cụ thể; SQL type/độ dài, PK và nullability cần chốt trước migration, không coi danh sách này là DDL đầy đủ.
+Invoice được tạo `PENDING` cùng Order với tax breakdown từ snapshot item. Worker Order chỉ phát hành sau payment SUCCESS và order đã xác nhận. `invoice_number=INV-<order_number>` giữ unique; `pdf_url` lưu buyer download URL ổn định, object MinIO private lưu theo invoice ID. Chuyển ISSUED và outbox `invoice.issued` atomic. Schema V001 đã đủ cột và unique, không cần migration mới.
 
 ### 3.5 `order_status_history`
 
@@ -104,7 +106,7 @@ Invoice được tạo `PENDING`; trigger/chủ thể chuyển `ISSUED` và PDF 
 | Bảng | Field chính | Rules |
 |---|---|---|
 | `processed_events` | `event_id`, `source_topic`, `processed_at` | Dedupe event Payment/Shipment/Inventory (Payment dùng header `event_id`). PK hiện là `event_id`; nếu producer không bảo đảm ID duy nhất xuyên topic, cần chốt lại key trước migration, không tự đổi sang composite. |
-| `outbox_events` | event_id, aggregate_type/id, event_type, schema_version, payload JSON, occurred_at, published_at, attempt_count, last_error, dlq_at | Retry 3/backoff 2s rồi DLQ. `aggregate_id` là quan hệ logic, không FK tới một bảng order cụ thể. |
+| `outbox_events` | event_id, aggregate_type/id, event_type, schema_version, payload JSON, occurred_at, published_at, attempt_count, last_error, dlq_at, claim_token, claim_until, next_attempt_at | Claim bằng lease để nhiều publisher không xử lý trùng; chỉ set `published_at` sau Kafka ack. Retry dùng lịch exponential backoff; quá `OUTBOX_MAX_ATTEMPTS` chuyển dead-letter, có thể replay có kiểm soát. `aggregate_id` là quan hệ logic, không FK tới một bảng order cụ thể. |
 | `idempotency_keys` | key, user_id, operation, request_hash, response_snapshot JSON, status, expires_at | PK `(key,user_id,operation)`; giữ 24h. `operation`: `CREATE_ORDERS`, `CANCEL`, `FULFILL`, `BULK_ACCEPT`. |
 
 ## 4. Index
@@ -129,7 +131,18 @@ Enum ở `docs/lld/order.md` §5. Transition, bất biến tiền §3.1/§3.3 v�
 
 ### 6.1 Thứ tự migration
 
-⏳ Repo chưa có migration; thiết kế cho Flyway `V00x__*.sql`.
+Repo đã có `V001__order_core.sql` tạo bảng và index trên `orderdb` có sẵn. Danh sách 001–010 bên dưới là thứ tự thiết kế ban đầu, không phải các migration đã tồn tại. Local/test seed chưa được triển khai.
+
+`V002__cod_inventory_commit_intent.sql` bổ sung hai bảng: `inventory_commit_intents` (PK `order_id`, unique `reservation_id`/`idempotency_key`, status `PENDING/COMMITTED/EXPIRED`, retry time, reservation expiry, committed time) và `shipment_create_intents` (PK `order_id`, unique idempotency key, request hash, status `PENDING_RECONCILIATION/COMPLETED/FAILED`, shipment ID, reconcile time). V002 mở CHECK `orders.status` cho `PENDING_INVENTORY`. Intent COD dùng key `commit-{order_id}`; seller chỉ xử lý sau khi commit thành công. Shipment intent là bản ghi bền vững để retry và reconcile.
+
+`V003__create_idempotency_scope.sql` bổ sung unique `(operation, key)` cho `idempotency_keys` nhằm chặn cùng `checkout_group_id` được tạo lại dưới buyer khác. Tạo nhóm order lưu request hash và response snapshot trong cùng transaction; retry POST với cùng key/body trả lại response đã lưu.
+
+`V004__payment_orchestration.sql` thêm `orders.reservation_expires_at`, bảng `payment_create_intents` theo `checkout_group_id` (key, payment ID/URL, trạng thái và retry), bảng `inventory_release_intents` theo `order_id` (reservation, key, trạng thái và retry), cùng index `(reservation_id,status)` cho commit intent. Worker đối soát `GET /internal/inventory/reservations/{id}` trước khi kết luận commit bị mất phản hồi là hết hạn. `V005__payment_refund_intents.sql` thêm intent hoàn tiền bền vững: một row đại diện toàn bộ checkout group, khóa theo order đầu tiên, key ổn định theo payment ID, amount là tổng `grand_total` của nhóm. V005 tách khỏi V004 để không đổi checksum migration đã áp dụng.
+`V006__cod_payment_void_intents.sql` lưu lệnh void Payment COD theo checkout group (`payment_id`, key cố định, trạng thái và backoff). Nếu stock failure đến **sau** Payment create, worker POST void để Payment đánh dấu tất cả child COD `FAILED` và aggregate `FAILED`; nếu create đang chạy, `payment.created` hoặc worker create response tạo intent sau khi thấy group đã `CANCELLED`. V006 tách migration vì V004–V005 có thể đã áp dụng. V001–V006 đều đã chạy sạch trên MySQL 8.4 Testcontainers trong `mvn clean verify`.
+
+`V008__shipment_reconciliation.sql` bổ sung `shipment_create_intents.request_snapshot`, `response_snapshot`, `carrier`, `order_version` để replay create cùng body/key sau `202` hoặc timeout; thêm index seller export `(shop_id,placed_at,id)` và `bulk_accept_items` (PK actor/key/order, result JSON). V008 mới, không sửa V001–V007 đã áp dụng. Đã xác nhận Flyway áp dụng V001–V008 trên MySQL 8.4 Testcontainers.
+
+Quyết định physical trong V001: shipment projection lần lượt `BINARY(16)`, `VARCHAR(32)`, `VARCHAR(64)`, `VARCHAR(128)`; `created_at`, `placed_at`, `updated_at` bắt buộc và `delivered_at` nullable. `invoice_number` nullable khi `PENDING`, unique khi có giá trị; `pdf_url` nullable `VARCHAR(2048)`. `processed_events.event_id` là PK toàn cục theo contract hiện tại. Mọi UUID dùng `BINARY(16)` theo byte order chuẩn, không dùng MySQL UUID swap. Database `orderdb` do Compose/deployment tạo trước Flyway; ứng dụng không tự tạo database.
 
 | Thứ tự | Nội dung | Phụ thuộc |
 |---:|---|---|
@@ -148,7 +161,7 @@ Enum ở `docs/lld/order.md` §5. Transition, bất biến tiền §3.1/§3.3 v�
 
 | Seed | Giá trị |
 |---|---|
-| `orders` | 1 mỗi `OrderStatus` (`CONFIRMED` có cả VNPAY lẫn COD); 1 nhóm 2 đơn khớp golden `CO-CALC-01`. |
+| `orders` | 1 mỗi `OrderStatus` (COD có `PENDING_INVENTORY` và `CONFIRMED` sau commit); 1 nhóm 2 đơn khớp golden `CO-CALC-01`. |
 | `order_items` | Thuế suất khác nhau (10%, 5%, 0%) trên cùng 1 đơn. |
 | `order_vouchers` | Đơn golden có đủ 3 dòng `PLATFORM`+`SHOP`+`FREESHIP`. |
 | `invoices` | 1 `PENDING`; 1 `ISSUED` có `pdf_url`. |
@@ -162,7 +175,7 @@ Không seed address/payment thật; không hard-delete lịch sử đơn trong s
 2. Bất biến `order_vouchers` §3.3 đúng cho mọi đơn.
 3. Không có `order_items`/`invoices` mồ côi trước khi thêm FK.
 4. Chốt type/width/nullability/default và PK còn thiếu cho mọi field mà `database.html` ghi `UNSPECIFIED`, nhất là shipment projection, invoice, voucher, outbox, timestamps; không đưa migration production từ bảng field rút gọn này.
-5. Chốt cách lưu/đối soát trạng thái commit reservation COD và `PENDING_RECONCILIATION` của Shipment nếu cần truy vấn bền vững; hiện chưa có schema được chốt cho các intent đó.
+5. Kiểm tra intent COD và Shipment V002 khớp order, key không trùng; worker/reconciliation phải duy trì các bất biến này khi retry.
 
 ## 7. Giả định & câu hỏi mở
 
