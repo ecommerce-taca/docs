@@ -1,7 +1,7 @@
 # LLD — Inventory Service
 
-> Nguồn: `HighLevelDesign/HLD.md` · `FrontendDesign/Taca.penpot.zip` · Code: `ecommerce-taca/inventory-service` @ `develop` (`92c1454`) · Cập nhật: `2026-10-31`
-> Trạng thái triển khai: ⏳ Chưa triển khai nghiệp vụ — repo mới có khung: health probe, error/response envelope, actor-context filter, `AuthorizationPolicy`, JSON log, metrics, trace propagation, Liquibase baseline. Chưa có bảng, endpoint nghiệp vụ, outbox hay consumer.
+> Nguồn: `HighLevelDesign/HLD.md` · `FrontendDesign/Taca.penpot.zip` · Code source: `inventory-services` · Cập nhật: `2026-12-14`
+> Trạng thái triển khai: Reservation create/commit/release/status, event deduplication và consumer xử lý `order.cancelled` có contract cùng kiểm thử liên quan MySQL/Kafka. Trạng thái từng API được ghi trong API spec.
 > Tech stack: Java 25 · Spring Boot 4.0.6 (web, jdbc, actuator) · MySQL 8.4 · Liquibase · Spring Kafka; mô hình đã chốt: SKU atomic reservation + ledger
 
 ## 1. Phạm vi
@@ -134,7 +134,7 @@ Ràng buộc:
 
 | Operation | Atomic change | Trigger |
 |---|---|---|
-| `COMMIT` | `qty_reserved -= q`; reservation `COMMITTED`; movement commit | `order-service` gọi khi đơn được chốt: với VNPAY là lúc nhận `payment.succeeded`, với **COD là ngay khi tạo đơn từ checkout** (không chờ tiền). Inventory không tự suy ra thời điểm này. |
+| `COMMIT` | `qty_reserved -= q`; reservation `COMMITTED`; movement commit | `order-service` gọi sau khi lưu COD `PENDING_INVENTORY` hoặc sau VNPAY `payment.succeeded`. Order chỉ chuyển `CONFIRMED` sau kết quả `COMMITTED`; timeout retry cùng key trước hạn reservation. Inventory không tự suy ra thời điểm này. |
 | `RELEASE` | `qty_reserved -= q`, `qty_available += q`; status `RELEASED`; movement release | Order cancel/payment fail. |
 | `RELEASE_FROM_COMMITTED` | `qty_available += q`; status `RELEASED`; movement `release_committed` | Order huỷ sau commit (VNPAY) — không chạm `qty_reserved` vì COMMIT đã trừ. |
 | `EXPIRE` | Tương tự RELEASE; status `EXPIRED` | TTL job sau `expires_at`. |
@@ -204,8 +204,12 @@ Invariant: `qty_available ≥ 0`, `qty_reserved ≥ 0`; reservation quantity kh�
 | `inventory.events.v1` | `inventory.reservation.created` | reservation/order_intent, SKU quantities, expires_at |
 | `inventory.events.v1` | `inventory.reservation.committed` | reservation/order, committed_at |
 | `inventory.events.v1` | `inventory.reservation.released` | reservation/order/reason |
-| `inventory.events.v1` | `inventory.reservation.expired` | reservation/order/expired_at |
+| `inventory.events.v1` | `inventory.reservation.expired` | `reservation_id`, `order_intent_id`, `status`, `expired_at`; không có `order_id`, Order map bằng `reservation_id` |
 | `inventory.events.v1` | `inventory.adjusted` | sku, delta, reason, actor, movement_id |
+
+Publisher gắn header Kafka `event_id` bằng UUID của outbox row bên cạnh `event_type`; Order dùng header này làm khóa `processed_events`. Value vẫn là payload JSON của từng event với field snake_case, không bọc envelope mới. Consumer Inventory ở Order phải xử lý duplicate, event đến trước HTTP response và đối chiếu `reservation_id`/`order_id` khi có.
+
+`OrderCancelledConsumer` của Inventory trên cùng nhánh đọc được envelope Order với `payload.order_id`/`payload.reservation_id`/`payload.reason`, đồng thời giữ tương thích với payload phẳng cũ. Điều này cho phép Order publisher dùng envelope chung mà Inventory vẫn release được reservation khi `order.cancelled`.
 
 ### 6.2 Event lắng nghe
 

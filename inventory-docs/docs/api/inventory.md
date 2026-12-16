@@ -1,7 +1,7 @@
 # API Spec — Inventory Service
 
-> Nguồn: `docs/lld/inventory.md` · `docs/db/inventory.md` · Code: `ecommerce-taca/inventory-service` @ `develop` (`92c1454`) · Cập nhật: `2026-10-31`
-> Trạng thái triển khai: ⏳ Chưa triển khai nghiệp vụ — repo mới có khung: health probe, error/response envelope, actor-context filter, `AuthorizationPolicy`, JSON log, metrics, trace propagation, Liquibase baseline. Chưa có bảng, endpoint nghiệp vụ, outbox hay consumer.
+> Nguồn: `docs/lld/inventory.md` · `docs/db/inventory.md` · Code source: `inventory-services` · Cập nhật: `2026-12-14`
+> Trạng thái triển khai: Reservation create/commit/release/status, event deduplication và consumer xử lý `order.cancelled` có contract và kiểm thử liên quan MySQL/Kafka. Các API khác được đánh dấu trạng thái riêng trong danh sách endpoint.
 > Base path: `/api/v1` (dự kiến; health ở `/health/*`) · Port `8080` · Internal REST cho Order/Product; seller/admin qua Gateway
 
 ## 1. Quy ước API chung
@@ -26,8 +26,9 @@
 |---:|---|---|---|---|
 | 1 | `GET /internal/inventory/availability` | Internal (`cart-service`, `checkout-service`) | Đọc availability, không reserve. | ⏳ |
 | 2 | `POST /internal/inventory/reservations` | Internal (`checkout-service`) | Atomic reserve nhiều SKU. | ⏳ |
-| 3 | `POST /internal/inventory/reservations/{reservationId}/commit` | Internal (`order-service`) | Commit reservation. | ⏳ |
-| 4 | `POST /internal/inventory/reservations/{reservationId}/release` | Internal (`order-service`; `checkout-service` khi chưa tạo được đơn) | Release reservation. | ⏳ |
+| 3 | `POST /internal/inventory/reservations/{reservationId}/commit` | Internal (`order-service`) | Commit reservation. | 🟡 Code có trên `inventory-services@develop`; chờ contract test Order↔Inventory |
+| 4 | `POST /internal/inventory/reservations/{reservationId}/release` | Internal (`order-service`; `checkout-service` khi chưa tạo được đơn) | Release reservation. | 🟡 Code có trên `inventory-services@develop`; chờ contract test Order↔Inventory |
+| 4a | `GET /internal/inventory/reservations/{reservationId}` | Internal (`order-service`) | Đối soát trạng thái thật sau timeout hoặc hết TTL. | 🟡 Đã triển khai; contract test Order↔Inventory cần được xác minh |
 | 5 | `GET /seller/inventory` | Seller/staff | Xem stock shop. | ⏳ |
 | 6 | `PATCH /seller/inventory/{skuId}/adjust` | Seller | Điều chỉnh available bằng delta. | ⏳ |
 | 7 | `GET /admin/inventory/reconciliation` | Admin | Reconcile balance/ledger. | ⏳ |
@@ -81,6 +82,8 @@ Response `201`:
 ```
 
 `RESERVED → RELEASED`: trả available (`qty_reserved -= q`, `qty_available += q`), append movement release. Release cũng áp dụng cho reservation đã `COMMITTED` (Order huỷ đơn VNPAY sau confirm): chỉ `qty_available += q` (restock), **không** chạm `qty_reserved` vì COMMIT đã trừ, movement `release_committed`, status `RELEASED`. Gọi lại cùng command sau trạng thái hoàn tất trả idempotent result (cùng response); commit/release reservation `RELEASED` trả `409 INVENTORY_RESERVATION_STATE_INVALID`; reservation `EXPIRED` trả `409 INVENTORY_RESERVATION_EXPIRED`.
+
+`GET /internal/inventory/reservations/{reservationId}` yêu cầu `X-Internal-Service-Token`, trả `200` với `data.reservation_id`, `order_id` (nullable trước commit), `status` (`RESERVED/COMMITTED/RELEASED/EXPIRED`), `expires_at`, `committed_at`, `released_at`, `expired_at` (các timestamp kết quả nullable). `404 INVENTORY_RESERVATION_NOT_FOUND` nếu không có reservation. Order dùng trạng thái `COMMITTED` để xác nhận commit dù HTTP response bị mất; `RESERVED` sau deadline chưa đủ để suy ra đã hết hạn, cần chờ Inventory expiry. Không sinh side effect khi GET.
 
 ### 3.4 `GET /seller/inventory`
 
