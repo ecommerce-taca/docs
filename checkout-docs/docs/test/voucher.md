@@ -51,6 +51,8 @@ Theo `docs/test/checkout.md` §1.
 
 ## 4. Unit test
 
+Kiểm thêm hai checkout đồng thời của cùng buyer với cùng voucher, sửa min_order sau place, và hai lần huỷ liên tiếp đến lệch thứ tự. Redemption, absorbed_amount và used_count phải giữ đúng sau replay.
+
 ⏳ Repo chưa có test class; mọi module dưới đây là test còn thiếu.
 
 | Module | Cases |

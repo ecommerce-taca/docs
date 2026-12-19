@@ -40,6 +40,7 @@
 | 13 | `GET /seller/orders/{orderId}/invoice` | Seller/staff | Metadata hóa đơn trong shop scope. | Có sẵn |
 | 14 | `POST /internal/orders` | Internal (`checkout-service`) | Tạo đơn từ checkout, có idempotency và response replay. | Có sẵn |
 | 15 | `GET /internal/orders?checkout_group_id=` | Internal (`checkout-service`) | Đọc/reconcile nhóm đơn. | Có sẵn |
+| 15a | `POST /internal/orders/checkout-groups/{groupId}/abort` | Internal (`checkout-service`) | Chặn create đến muộn trước khi nhả kho. | Có code, cần kiểm thử DB |
 | 16 | `GET /health/live` | Internal/ops | Liveness process-only. | Có sẵn |
 | 17 | `GET /health/ready` | Internal/ops | Readiness MySQL/Kafka. | Có sẵn |
 
@@ -419,6 +420,14 @@ COD: lúc tạo đơn `status=PENDING_INVENTORY`, `payment_status=PENDING_COD`, 
 Trả `{data:{checkout_group_id, orders:[{order_id, order_number, status, payment_status}]}}`; group chưa có đơn → `orders=[]` (không `404`).
 
 Lookup luôn trả trạng thái order hiện tại. Khi Payment-Wallet đã tạo VNPAY payment, lookup còn trả `payment_next_action={type:VNPAY_QR,payment_id,payment_url}` để Checkout lấy QR sau phản hồi `RETRY_LATER`. Replay `POST /internal/orders` với đúng body/key vẫn trả response snapshot gốc theo idempotency contract; Checkout không đọc lại giá/địa chỉ để tạo hash khác.
+
+### 3.8a `POST /internal/orders/checkout-groups/{groupId}/abort`
+
+Token nội bộ bắt buộc. Không cần body hay idempotency key. Order khóa cùng fence với create trong transaction. Response `{data:{checkout_group_id,status},meta:{request_id}}` với status `ABORTED` hoặc `CREATED`.
+
+`ABORTED` đóng khả năng tạo đơn cho group vĩnh viễn. Create đến muộn trả 409 ORDER_CHECKOUT_ABORTED. `CREATED` nghĩa là Checkout phải lookup đơn và để Order quản lý kho. Timeout khi abort cần retry cùng group ID. Chỉ sau ABORTED Checkout được nhả kho/voucher. Fence được lưu bền vững.
+
+Trong `address_snapshot`, recipient_name, phone, line1, ward, province bắt buộc. district có thể null hoặc vắng theo địa chỉ hai cấp của Auth User.
 
 ### 3.9 Health checks
 

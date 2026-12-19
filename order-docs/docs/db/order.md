@@ -179,6 +179,8 @@ Không seed address/payment thật; không hard-delete lịch sử đơn trong s
 
 ## 7. Giả định & câu hỏi mở
 
+Migration V010 tạo `checkout_creation_fences` với PK checkout_group_id, state OPEN/CREATED/ABORTED và updated_at. Create và abort khóa cùng row trong transaction. Giữ ABORTED bền vững để từ chối create đến muộn.
+
 | # | Nội dung | Ảnh hưởng nếu sai | Cần ai xác nhận |
 |---|---|---|---|
 | 1 | MySQL 8.4/InnoDB (giữ lựa chọn của Order-Commerce). | Ảnh hưởng SQL/migration/lock. | Tech lead |

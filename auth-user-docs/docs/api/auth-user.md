@@ -189,6 +189,7 @@ Kafka header (không nằm trong payload) mang `traceparent`, `request_id` — t
 | 55 | `GET` | `/locations/vn/provinces/{provinceCode}/wards` | Danh mục phường/xã theo tỉnh | Public | Address form | ✅ |
 | 56 | `GET` | `/actuator/health` | Health Spring Boot (`show-details: never`) — path thật trong code; trên K8s có thêm `/liveness`, `/readiness` | Public (permitAll) | Ops | ✅ |
 | 57 | `GET` | `/internal/shops/{shopId}/pickup-address` | Địa chỉ lấy hàng (kho) của shop cho tính phí ship và tạo shipment | Internal (`checkout-service`, `order-service`; `X-Internal-Service-Token`), Gateway không expose | — | ✅ Code 2026-11-01 (PR #116) |
+| 58 | `GET` | `/internal/checkout-buyers/{buyerId}/addresses/{addressId}` | Snapshot địa chỉ và email buyer cho Checkout | Internal token, Gateway không expose | — | 🟡 Có code và unit test |
 
 ## 3. Chi tiết endpoint
 
@@ -1406,6 +1407,29 @@ Quyền: Internal. Header `X-Internal-Service-Token` khớp `AUTH_USER_INTERNAL_
 - Trả cho mọi shop chưa bị xoá (`DRAFT`, `ACTIVE`, `SUSPENDED`), vì đơn đã đặt của shop bị tạm khoá vẫn cần giao; shop `DELETED` hoặc soft-deleted → `404 SHOP_NOT_FOUND`. Không trả bank, KYC hay owner.
 - `409 SHOP_WAREHOUSE_MISSING` khi thiếu một trong `warehouse_name`, `contact_name`, `contact_phone`, `address.line1`, `address.ward`, `address.province`. `cod_enabled` mặc định `true` nếu snapshot không ghi `false`.
 - Lỗi: `401 AUTH_TOKEN_INVALID` (thiếu/sai token nội bộ), `404 SHOP_NOT_FOUND`, `409 SHOP_WAREHOUSE_MISSING` (seller chưa hoàn tất bước kho). Không log `contact_phone`/địa chỉ.
+
+### 3.53 `GET /internal/checkout-buyers/{buyerId}/addresses/{addressId}`
+
+Base path `/api/v1`. Chỉ gọi nội bộ với `X-Internal-Service-Token` khớp `AUTH_USER_INTERNAL_TOKEN`. Gateway không expose route. Checkout lấy buyerId từ ngữ cảnh đã xác thực.
+
+```json
+{
+  "data": {
+    "buyer_user_id": "01912f4b-7a1b-7c12-9c55-8b1c34a6d921",
+    "buyer_email": "buyer@example.com",
+    "address_id": "01912f4b-7a1b-7c12-9c55-8b1c34a6d922",
+    "address_snapshot": {
+      "recipient_name": "Nguyễn Minh Anh", "phone": "+84901234567",
+      "line1": "12 Nguyễn Huệ", "line2": null, "country_code": "VN",
+      "province_code": "79", "province": "Hồ Chí Minh",
+      "ward_code": "26740", "ward": "Bến Nghé", "district": null, "postal_code": null
+    }
+  },
+  "meta": { "request_id": "req-1" }
+}
+```
+
+Chỉ trả địa chỉ chưa xoá thuộc buyer. Token sai hoặc thiếu → 401 AUTH_TOKEN_INVALID. Địa chỉ không tồn tại, bị xoá hoặc thuộc buyer khác → 404 ADDRESS_NOT_FOUND. Response no-store. Không log email, địa chỉ hoặc token.
 
 ## 4. Mã lỗi chung
 

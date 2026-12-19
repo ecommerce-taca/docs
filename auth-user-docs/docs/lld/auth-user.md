@@ -6,6 +6,8 @@
 
 ## 1. Phạm vi
 
+Checkout dùng API nội bộ §3.53 trong Auth API để đọc email và địa chỉ buyer. Controller xác thực token trước khi truy vấn `findByIdAndUser_IdAndDeletedAtIsNull` trong transaction read-only. Map `recipient` sang `recipient_name`; district nullable theo mô hình địa chỉ hai cấp. Không ghi PII vào log.
+
 | Mục | Nội dung |
 |---|---|
 | Trách nhiệm chính | Sign up/sign in/sign out, JWT access/refresh token, email/phone verification, password reset, buyer profile, address book, seller onboarding, shop/KYC metadata, RBAC và admin 2FA, **product favorites (wishlist)**, **follow shop**, **public shop profile**. |

@@ -115,12 +115,13 @@ Order Phase 8 bổ sung outbox claim, retry tối đa 10 lần rồi ghi `dlq_at
 | Checkout → Inventory | `POST /internal/inventory/reservations` (mỗi đơn con một reservation, `order_intent_id = order_id`), `…/{id}/release` (chỉ khi chưa có đơn) | khớp doc Inventory | chưa có code | ⏳ |
 | Order → Inventory | `POST /internal/inventory/reservations/{id}/commit|release`; `GET /internal/inventory/reservations/{id}` khi mất response | Order Phase 3 gọi bằng `Idempotency-Key` cố định và `X-Internal-Service-Token`, đối soát trạng thái thật sau timeout | Commit/release ở `develop`; GET ở `feat/reservation-status-reconciliation`; test Inventory GET/token, Order HTTP token/retry và Kafka broker đạt; chưa chạy hai service cùng stack | 🟡 |
 | Order → Payment | `POST /api/v1/payments`, `GET /api/v1/payments/{id}`, `POST /api/v1/payments/{id}/refunds`, `GET /api/v1/payments/refunds/{refundId}`, `POST /api/v1/payments/{id}/cod/void` | Order dùng `ORDER_COMMERCE` token; refund `REQUESTED` do Finance đối soát; COD void chỉ khi group hủy trước capture | `PaymentController` trên `feat/order-payment-events` | 🟡 chưa chạy hai service cùng stack và provider refund |
-| Checkout → Cart | `GET /internal/carts/{buyerUserId}`, `POST /internal/carts/{buyerUserId}/checked-out` | `cart-docs` api §3.5–3.6 | chưa có code | ⏳ |
-| Checkout → Order | `POST /internal/orders`, `GET /internal/orders?checkout_group_id=` | `order-docs` api §3.7–3.8 | chưa có code | ⏳ |
-| Order → Checkout | `POST /internal/checkout-groups/{id}/recalculate` | `checkout-docs` api §3.4 | chưa có code | ⏳ |
+| Checkout → Cart | `GET /api/v1/internal/carts/{buyerUserId}`, `POST /api/v1/internal/carts/{buyerUserId}/checked-out` | Bắt buộc expected_item_revisions từ snapshot place | Cart có code | ⏳ Checkout chưa có code |
+| Checkout → Order | `POST /internal/orders`, `GET /internal/orders?checkout_group_id=`, `POST /internal/orders/checkout-groups/{id}/abort` | Replay snapshot, lookup trạng thái, abort fence trước release | Order có code và migration V010 | 🟡 chưa test liên process |
+| Order → Checkout | `POST /internal/checkout-groups/{id}/recalculate` | `checkout-docs` api §3.4; snapshot bất biến, hủy đơn tích luỹ | Order worker có code | ⏳ Checkout chưa có code |
 | Cart → Product | `GET /products/{productId}` (batch không có `skus[]`, không dùng) | khớp | Catalog ✅ | ✅ |
 | Checkout → Product | `GET /products/{productId}` (giá SKU, SKU active, `tax_rate_bps`) | `checkout-docs` lld §6.3–6.4 | Catalog ✅ | ✅ |
 | Checkout, Order → Auth-user | `GET /api/v1/internal/shops/{shopId}/pickup-address` | `auth-user-docs` api §3.52 | `user-auth-service` PR #116; internal token theo contract Auth User | ✅ |
+| Checkout → Auth-user | `GET /api/v1/internal/checkout-buyers/{buyerId}/addresses/{addressId}` | Auth API §3.53, ownership và email | Auth có code và unit test | 🟡 Checkout chưa có code |
 | Product Catalog → Auth-user | `GET /api/v1/internal/shops/{shopId}/snapshot` | `auth-user-docs` (BUG-058 fallback) | Local fix branch (pending PR approval) | ✅ |
 | Gateway → Auth-user | `/api/v1/locations/vn/**` | Đã thêm vào route table | `VietnamLocationController` (permitAll) | ✅ |
 | Gateway → mọi upstream | `/api/v1/...` | route table | Catalog (`GLOBAL_PREFIX=api/v1`), Search, Notification, Auth, Payment, Shipment đều có prefix `/api/v1` | ✅ |
