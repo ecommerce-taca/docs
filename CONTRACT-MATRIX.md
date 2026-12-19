@@ -266,3 +266,14 @@ Một lượt rà contract chi tiết sau PR tách service tìm thêm 12 điểm
 | `/api/v1/admin/recommendations/*` | JWT **bắt buộc** (`SUPER_ADMIN` / `CATALOG_ADMIN`) | Quản trị `models`, `experiments`, `policies`. | ⏳ |
 | `GET /health/live`, `GET /health/ready` | Internal / K8s | Chuẩn health path của TACA. | ⏳ |
 | Error prefix | `RECOMMENDATION_*` | Chuẩn error envelope `{ "error": { "code", "message", "details", "trace_id" } }`. | ⏳ |
+
+## 12. Bổ sung Inventory Forecast Service (2026-12-19)
+
+| Hạng mục | Chi tiết Contract |
+|---|---|
+| **Service & Port** | `inventory-forecast-service` — Port `8089`, Python 3.12 + FastAPI, MySQL 8.4 (`forecastdb`), Redis 7.x, Parquet (MinIO/S3). |
+| **Error Prefix & Health** | Error code prefix `FORECAST_*`; health probes `GET /health/live`, `GET /health/ready`. |
+| **Kong Gateway Routes** | `/api/v1/inventory-forecast/*` (JWT required, `SELLER`/`SELLER_STAFF`, enforce `X-User-Shop-Scope`); `/api/v1/admin/inventory-forecast/*` (JWT required, `SUPER_ADMIN`/`ADMIN`); `/api/v1/dev/inventory-forecast/time-travel/advance` (Dev-only khi `ENABLE_DEV_SIMULATOR=true`, tuyệt đối không expose trên production). |
+| **Kafka Produce** | `inventory.forecast.events.v1` (`inventory.forecast.alert_raised` phát qua Transactional Outbox → `notification-service`); `inventory.forecast.events.dlq.v1` (DLQ sau 3 lần retry). |
+| **Kafka Consume** | `order.events.v1` (`order-service`), `inventory.events.v1` (`inventory-services` — cần bật event `inventory.stock_snapshot.updated`), `product.events.v1` (`Product-Catalog-Service`). |
+| **Boundary với `inventory-services`** | `inventory-services` giữ toàn quyền Source of Truth cho `qty_available`, `qty_reserved`, atomic reservation và `stock_movements`. `inventory-forecast-service` chỉ đọc sự kiện bất đồng bộ, tính toán dự báo/ROP/cảnh báo và **không ghi trực tiếp** vào `inventorydb`. |
