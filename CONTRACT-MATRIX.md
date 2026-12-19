@@ -238,3 +238,31 @@ Một lượt rà contract chi tiết sau PR tách service tìm thêm 12 điểm
 | F01 | Reconcile gửi lại "cùng body" nhưng DB Checkout không lưu đủ field để dựng lại (email, địa chỉ, snapshot item, hạn reservation). | Lưu nguyên body vào `checkout_groups.order_create_request` trước lần gọi Order đầu tiên; reconcile gửi lại đúng body đó. |
 | F02 | Cart hứa giữ `Idempotency-Key` 24h nhưng chỉ lưu 20 key mỗi giỏ. | Collection riêng `cart_idempotency_keys` (TTL 24h, không giới hạn số key), ghi cùng transaction với giỏ. |
 | F03 | Test plan Cart và ghi chú Catalog còn nói Cart dùng batch. | Đổi sang `GET /products/{productId}`, thêm case SKU vắng/timeout/cache. |
+
+## 11. Bổ sung Recommendation Service (2026-12-19)
+
+> Nguồn: [`recommendation-docs/docs`](recommendation-docs/docs) · Trạng thái: ⏳ chưa có repo (`recommendation-service`).
+
+### 11.1 Kafka Topics (Produce & Consume)
+
+| Topic | Chiều | Producer / Consumer | Ghi chú contract | Trạng thái |
+|---|---|---|---|---|
+| `clickstream.events.v1` | Produce | `recommendation-service` → Lakehouse sink | Nhật ký hành vi (`IMPRESSION`, `VIEW_PDP`, `CLICK`, `DWELL`, `ADD_TO_CART`, `SKIP`) kèm `request_id`, `event_id`. | ⏳ |
+| `recommendation.events.v1` | Produce | `recommendation-service` (Outbox) | `recommendation.served`, `recommendation.model.promoted`. | ⏳ |
+| `recommendation.events.dlq.v1` | Produce | `recommendation-service` | Dead Letter Queue cho các consumer lỗi sau 3 lần retry. | ⏳ |
+| `product.events.v1` | Consume | `Product-Catalog-Service` (Debezium CDC) → `recommendation-service` | Đọc `event_id` từ Kafka header `id`, `aggregate_id` từ key; mã hoá vector MiniLM 384d vào `taca_rec_items_v1`. | ⏳ |
+| `inventory.events.v1` | Consume | `inventory-services` → `recommendation-service` | Cần bật phát `inventory.stock_snapshot.updated` để cập nhật `rec:stock:bitmap`. | ⏳ |
+| `order.events.v1` | Consume | `order-service` → `recommendation-service` | Cập nhật `rec:user:bought`, `rec:cooccur`, Bandit `alpha` và nhãn chuyển đổi Lakehouse. | ⏳ |
+| `rating.events.v1` | Consume | `rating-comment-service` → `recommendation-service` | Cập nhật `item_rating_avg` vào Redis & ES. | ⏳ |
+| `user.events.v1` | Consume | `user-auth-service` → `recommendation-service` | Khởi tạo hồ sơ mặc định khi đăng ký mới; **không** sửa `user-auth-service`. | ⏳ |
+
+### 11.2 Kong API Gateway Routes & Headers
+
+| Route | Auth & Header | Ghi chú | Trạng thái |
+|---|---|---|---|
+| `GET /api/v1/recommendations` | JWT **optional**; forward `X-Device-ID` | Kong tiêm `X-User-ID` nếu có JWT hợp lệ; ngược lại dùng `X-Device-ID`. | ⏳ |
+| `POST /api/v1/telemetry/events` | JWT **optional**; forward `X-Device-ID` | Áp rate-limit trên Kong; trả `202 Accepted`. | ⏳ |
+| `POST /api/v1/telemetry/identity/stitch` | JWT **bắt buộc** + `X-Device-ID` | Gọi bởi `web-service` ngay sau khi đăng nhập để gộp phiên khách vãng lai. | ⏳ |
+| `/api/v1/admin/recommendations/*` | JWT **bắt buộc** (`SUPER_ADMIN` / `CATALOG_ADMIN`) | Quản trị `models`, `experiments`, `policies`. | ⏳ |
+| `GET /health/live`, `GET /health/ready` | Internal / K8s | Chuẩn health path của TACA. | ⏳ |
+| Error prefix | `RECOMMENDATION_*` | Chuẩn error envelope `{ "error": { "code", "message", "details", "trace_id" } }`. | ⏳ |
