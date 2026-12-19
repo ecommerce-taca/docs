@@ -67,7 +67,7 @@ Số tiền phân bổ của từng đơn con tại lúc place, dùng làm đầ
 
 ### 3.2a `checkout_group_items`
 
-Snapshot **bất biến** từng dòng hàng lúc place. Recalculate cần nó để chạy lại `CheckoutCalculator` theo dòng (thuế suất có thể khác nhau giữa các dòng) và trả phân bổ mới về từng dòng cho `order-service`.
+Snapshot **bất biến** từng dòng hàng lúc place. Recalculate trả lại phân bổ và thuế từng dòng đã lưu, giữ nguyên theo policy v1.
 
 | Cột | Type | Null | Ràng buộc |
 |---|---|---:|---|
@@ -75,6 +75,8 @@ Snapshot **bất biến** từng dòng hàng lúc place. Recalculate cần nó �
 | `checkout_group_id` | BINARY(16) | N | FK → `checkout_groups`. |
 | `order_id` | BINARY(16) | N | FK `(checkout_group_id, order_id)` → `checkout_group_orders`. |
 | `product_id`, `sku_id` | BINARY(16) | N | Reference Product Catalog. |
+| `cart_item_id` | VARCHAR(64) | N | ID dòng giỏ tại place. |
+| `cart_item_revision` | BIGINT | N | Revision từ snapshot place, lớn hơn 0. |
 | `unit_price` | BIGINT | N | `≥1`, giá đã gồm VAT tại lúc place. |
 | `quantity` | INT | N | 1–999. |
 | `tax_rate_bps` | INT | N | Snapshot từ Product Catalog (`docs/lld/checkout.md` §6.3). |
@@ -90,6 +92,13 @@ Snapshot **bất biến** từng dòng hàng lúc place. Recalculate cần nó �
 |---|---|---|
 | `outbox_events` | event_id, aggregate_type/id, event_type, schema_version, payload JSON, occurred_at, published_at, attempt_count, last_error, dlq_at | Unique event_id; retry 3/backoff 2s rồi DLQ; payload redacted. Cũng dùng cho job gọi `cart-service` `checked-out` (event nội bộ `cart.checked_out_requested`, không publish Kafka). |
 | `idempotency_keys` | key, user_id, operation, request_hash, response_snapshot JSON, status, expires_at | PK `(key,user_id,operation)`; payload khác → conflict; giữ 24h. `operation` gồm `PLACE_CHECKOUT`, `VOUCHER_MUTATION`, `RECALCULATE` (user_id = `order-service`). |
+
+### 3.5 Dữ liệu phục hồi
+
+- `checkout_groups` lưu `reservation_deadline` UTC, `cart_id` và hash request place. `checkout_group_orders` lưu reservation ID và trạng thái từng bước. Bảng `checkout_saga_steps` có PK `(checkout_group_id, step_key)`, payload JSON, idempotency_key, state, result JSON, attempt_count, next_attempt_at và lease_until. Ghi intent trước khi gọi mạng.
+- Job `cart.checked_out_requested` lưu `cart_id`, group ID, item IDs và map revision nguyên vẹn trong payload nội bộ có giới hạn truy cập. Event Kafka công khai chỉ chứa trường cho phép. Retry giữ nguyên payload.
+- Lưu snapshot điều kiện và phần giảm theo voucher trong bảng `checkout_voucher_allocations`, PK `(checkout_group_id,voucher_id,order_id)`, gồm scope, min_order, discount_amount, code_snapshot. Recalculate dùng snapshot này.
+- Không xóa intent đang chờ hoặc key của group đang phục hồi. PII trong request và response được giới hạn quyền đọc, không log, xóa sau thời hạn retention của bản ghi đã kết thúc.
 
 ## 4. Index
 

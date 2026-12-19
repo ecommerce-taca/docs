@@ -12,6 +12,10 @@
 
 ## 1. Phạm vi
 
+Create và abort Checkout dùng chung `checkout_creation_fences` (V010). Mỗi transaction khóa row theo group ID trước khi tạo đơn hoặc đóng tạo đơn. ABORTED là trạng thái cuối và được giữ bền vững. Nếu create thắng khóa và commit, abort trả CREATED. Nếu abort thắng, create trả 409 ORDER_CHECKOUT_ABORTED. Checkout chỉ nhả kho sau ABORTED.
+
+Order chấp nhận district null/vắng trong address snapshot. Worker recalculate bỏ qua kết quả cũ khi có request bền vững khác bao phủ toàn bộ tập đơn đã huỷ. Checkout phải hợp nhất tập huỷ theo hướng đơn điệu.
+
 ### 1.1 Trách nhiệm và ranh giới
 
 Order-Commerce cũ được tách làm 3 service ngày 2026-11-01: `cart-service` (giỏ), `checkout-service` (tính tiền + voucher) và `order-service` (file này: đơn + invoice).

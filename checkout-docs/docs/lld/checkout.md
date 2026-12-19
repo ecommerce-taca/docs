@@ -21,7 +21,7 @@ Order-Commerce cũ được tách làm 3 service ngày 2026-11-01: `cart-service
 |---|---|
 | Trách nhiệm chính | Shipping fee preview, checkout preview, **công thức tính tiền** (nguồn sự thật), place checkout: đọc giỏ, snapshot giá/thuế/địa chỉ, giữ lượt voucher, reserve kho, gọi `order-service` tạo đơn; voucher CRUD/discovery/redemption; tính lại voucher khi huỷ đơn con. |
 | Database | MySQL 8.4 `checkoutdb`: `checkout_groups`, `checkout_group_orders`, `vouchers`, `voucher_redemptions`, `voucher_adjustments`, `outbox_events`, `idempotency_keys`. |
-| Cart | `cart-service` sở hữu giỏ; Checkout đọc qua `GET /internal/carts/{buyerUserId}` và báo xoá item qua `checked-out`. |
+| Cart | `cart-service` sở hữu giỏ; Checkout đọc qua `GET /api/v1/internal/carts/{buyerUserId}` và gọi `POST /api/v1/internal/carts/{buyerUserId}/checked-out` với revision đã snapshot. |
 | Order | `order-service` sở hữu order, invoice, payment projection và **mọi lời gọi Payment-Wallet**; Checkout gọi `POST /internal/orders` (REST đồng bộ, quyết định 2026-11-01). |
 | Inventory | Checkout chỉ **reserve** (và release khi saga thất bại trước khi có đơn). Commit/release sau khi đơn tồn tại do `order-service` gọi. |
 | Shipment | Checkout gọi `POST /api/v1/internal/shipping/quote` để lấy phí ship. Tạo shipment do `order-service`. |
@@ -35,7 +35,7 @@ mfe-buyer/mfe-seller/admin ──Gateway──► checkout-service
                                    ├─ MySQL checkoutdb: checkout groups, vouchers, redemptions, outbox
                                    ├─ REST cart-service: đọc giỏ / checked-out
                                    ├─ REST Product Catalog: GET /products/{id} (giá SKU, SKU active, tax_rate_bps)
-                                   ├─ REST Auth User: địa chỉ buyer; GET /internal/shops/{id}/pickup-address (địa chỉ kho shop)
+                                   ├─ REST Auth User: GET /api/v1/internal/checkout-buyers/{buyerId}/addresses/{addressId}; GET /api/v1/internal/shops/{id}/pickup-address
                                    ├─ REST Shipment: shipping quote
                                    ├─ REST Inventory: availability / reserve / release (trước khi có đơn)
                                    ├─ REST order-service: POST /internal/orders
@@ -105,11 +105,11 @@ cart-service GET /internal/carts/{buyer}?item_ids=
      → trả preview + warnings; không reserve, không ghi DB
 ```
 
-Preview không đảm bảo giá/stock đến lúc place; response ghi `expires_at` ngắn và place phải tính lại.
+Preview không đảm bảo giá/stock đến lúc place; response ghi `expires_at` và quote_token có chữ ký ràng buộc buyer, cart, item revision, voucher IDs, địa chỉ, giá, phí, thuế và thời hạn 5 phút. Place xác minh token và tính lại. Nếu thay đổi, trả 409 CHECKOUT_PRICE_CHANGED để buyer preview lại. Không lưu secret trong token; dùng HMAC với key riêng, hỗ trợ rotation. Token không giữ kho.
 
 ### 3.2 Công thức tính tiền *(nguồn sự thật — mọi nơi khác tham chiếu về đây)*
 
-Đây là phép tính quan trọng nhất của hệ thống. Preview, place checkout, invoice và hiển thị FE **phải dùng chung đúng một cài đặt**; lệch một đồng là lệch đối soát.
+Preview và place dùng chung một cài đặt. Invoice và FE hiển thị snapshot do backend trả về để tránh lệch một đồng.
 
 **Nguyên tắc bất di bất dịch:**
 
@@ -241,7 +241,7 @@ Kiểm tra bước 2: `raw_A = 200000 × 500000/900000 = 111111,11` → `floor` 
 1. Validate JWT, Idempotency-Key, payment_method, address (Auth User), slot voucher.
 2. cart-service: đọc item đã chọn (thiếu hết → CHECKOUT_CART_EMPTY).
 3. Product: GET /products/{productId} cho từng product (§6.4) → giá SKU, SKU active, tax_rate_bps → snapshot.
-4. Auth User GET /internal/shops/{shopId}/pickup-address cho mỗi shop → from_address_snapshot;
+4. Auth User đọc buyer address theo buyerId + addressId và pickup-address cho mỗi shop → from_address_snapshot;
    Shipment quote theo shop → CheckoutCalculator (§3.2). Shop chưa có kho (409 SHOP_WAREHOUSE_MISSING)
    → item của shop đó coi như không bán được: preview trả warning ITEM_UNAVAILABLE, place trả 409 CHECKOUT_PRODUCT_UNAVAILABLE.
 5. MySQL tx: tạo checkout_groups(PENDING) + checkout_group_orders (order_id sinh trước, UUIDv7)
@@ -256,10 +256,10 @@ Kiểm tra bước 2: `raw_A = 200000 × 500000/900000 = 111111,11` → `floor` 
 7. order-service POST /internal/orders (Idempotency-Key = checkout_group_id):
       gửi đúng order_create_request đã lưu ở 6b.
       order-service tạo đơn, invoice PENDING, gọi Payment-Wallet, COD thì commit kho.
-      lỗi 4xx → release mọi reservation của group + nhả voucher, group FAILED.
+      lỗi validation chắc chắn chưa tạo đơn → đóng tạo đơn qua abort fence trước khi release.
       timeout/5xx → retry cùng key; vẫn không rõ → group RECONCILING (§3.5).
 8. MySQL tx: group ORDERS_CREATED, redemption HELD → REDEEMED (gắn order_id), outbox voucher.redeemed.
-9. cart-service checked-out (async qua outbox job, retry; lỗi không ảnh hưởng đơn).
+9. cart-service checked-out (async qua outbox job, retry nguyên payload có expected_item_revisions; lỗi không ảnh hưởng đơn).
 10. Trả order(s), checkout_group_id, payment_next_action (lấy từ response order-service).
 ```
 
@@ -290,7 +290,9 @@ Job quét `checkout_groups` ở `RECONCILING` quá 1 phút và **gọi lại `PO
 
 - Đơn đã tạo → trả lại đúng response đã lưu (đủ `payment_next_action`, `payment_id`, `reservation_expires_at`). Checkout lưu response này vào `idempotency_keys.response_snapshot` của `PLACE_CHECKOUT` rồi hoàn tất bước 8–9 của §3.3. Buyer retry `POST /checkout` sau đó nhận đúng response này.
 - Đơn chưa tạo → `order-service` tạo bình thường (vẫn còn trong TTL reservation).
-- Vẫn timeout/5xx và đã quá `INVENTORY_RESERVATION_TTL` → hỏi `GET /internal/orders?checkout_group_id=`; `orders=[]` thì release mọi reservation của group (idempotent), nhả voucher, group `FAILED`.
+- Vẫn timeout/5xx và đã quá deadline reservation → gọi `POST /internal/orders/checkout-groups/{groupId}/abort` với token Order. Endpoint khóa cùng fence với create. Chỉ khi nhận `ABORTED` mới release và nhả voucher. `CREATED` thì lookup đơn và hoàn tất theo trạng thái Order. Timeout khi abort thì tiếp tục đối soát, giữ `RECONCILING`. Lookup `orders=[]` riêng lẻ không đủ để release.
+
+Replay create trả snapshot ban đầu. Khi snapshot có `RETRY_LATER`, FE gọi status endpoint Checkout; Checkout dùng Order lookup để lấy `payment_next_action` hiện tại, gồm `payment_url` nếu đã có. Không tạo group mới. `GET /internal/orders` chỉ dùng đọc trạng thái hiện tại, không thay thế replay khi xác định kết quả create.
 
 Trong lúc group còn `RECONCILING`, buyer retry `POST /checkout` cùng key nhận `409 CHECKOUT_IN_PROGRESS` (FE chờ vài giây rồi hỏi lại).
 
@@ -388,7 +390,7 @@ Thuế suất đi kèm ngay trong response `GET /products/{productId}` mà Check
 Quy tắc:
 
 - Checkout **snapshot** `tax_rate_bps` vào từng item gửi sang `order-service` (lưu ở `order_items`) tại thời điểm đặt hàng. Admin đổi thuế suất danh mục về sau **không** hồi tố đơn cũ — hoá đơn đã phát hành phải bất biến.
-- Thiếu `tax_rate_bps` trong response (product cũ chưa migrate) → coi như `0`, ghi log cảnh báo, **không** chặn checkout. Chặn đặt hàng vì thiếu cấu hình thuế là đánh đổi sai.
+- Thiếu hoặc null `tax_rate_bps` → trả 503 `CHECKOUT_DEPENDENCY_UNAVAILABLE`. Catalog có thể trả null khi resolve lỗi. Chỉ dùng 0% khi Catalog trả số 0.
 - Giá đã gồm VAT nên thuế **không** cộng thêm vào `grand_total`; xem §3.2 bước 4.
 
 ### 6.4 Contract — giá và trạng thái SKU từ Product Catalog
@@ -401,7 +403,7 @@ Checkout gọi `GET /products/{productId}` (`product-catalog-docs/docs/api/produ
 |---|---|---|
 | Product còn bán | `status = ACTIVE`; `404 PRODUCT_NOT_FOUND` = không còn public | Không đạt → `409 CHECKOUT_PRODUCT_UNAVAILABLE`. |
 | SKU còn bán | `skus[]` có `sku_id` của item | Catalog chỉ trả SKU active; thiếu SKU → `409 CHECKOUT_PRODUCT_UNAVAILABLE`. |
-| Đơn giá | `skus[].price.sale_price` | Catalog đã áp `price_override` của SKU (code `CatalogQueryService`); `≤ 0` → coi như SKU không bán được. Khác `unit_price_snapshot` của cart → warning/`409 CHECKOUT_PRICE_CHANGED` như hiện tại. |
+| Đơn giá | `skus[].price.sale_price` | Catalog đã áp price_override; `≤ 0` → SKU không bán được. Preview cảnh báo nếu khác unit_price_snapshot của Cart. Place so với quote_token đã xác nhận. |
 | Nhãn biến thể | `skus[].attributes` (ghép `label` từ `attributes[]` của product) | Thành `variant_label_snapshot`. |
 | Mã SKU seller | `skus[].seller_sku` | Thành `seller_sku_snapshot`. |
 | Thuế suất | `tax_rate_bps` | §6.3. |
@@ -420,7 +422,8 @@ Endpoint batch theo SKU ở Catalog là tối ưu để sau, không chặn v1.
 | `CHECKOUT_FORBIDDEN` | 403 | Không thuộc buyer/shop scope, thiếu permission. |
 | `CHECKOUT_CART_EMPTY` | 409 | Không còn item hợp lệ được chọn. |
 | `CHECKOUT_PRODUCT_UNAVAILABLE` | 409 | Product/SKU không active. |
-| `CHECKOUT_PRICE_CHANGED` | 409 | Giá hiện tại khác preview; cần xác nhận lại. |
+| `CHECKOUT_PRICE_CHANGED` | 409 | Giá/phí/thuế hoặc snapshot khác preview, hoặc quote_token hết hạn; cần preview lại. |
+| `CHECKOUT_COD_UNAVAILABLE` | 409 | Một shop không hỗ trợ COD. |
 | `CHECKOUT_STOCK_UNAVAILABLE` | 409 | Inventory reserve thất bại. |
 | `CHECKOUT_RESERVATION_EXPIRED` | 409 | Reservation hết TTL trước khi tạo đơn. |
 | `CHECKOUT_VOUCHER_INVALID` | 400 | Code/scope/time/value không hợp lệ. |
@@ -449,3 +452,36 @@ Mã lỗi của service phụ thuộc không pass-through ra buyer, trừ khi gh
 | 6 | Thuế lấy theo danh mục từ Product Catalog; tax authority/provider chưa chốt. | Ảnh hưởng hoá đơn. | Finance owner |
 | 7 | Repo `checkout-service` chưa tạo. | Header cập nhật khi có code. | Tech lead |
 | 8 | Đơn VNPAY đã tạo nhưng Payment lỗi trả `RETRY_LATER`; chưa có endpoint cho buyer tạo lại payment. | Buyer phải đặt lại nếu đơn bị huỷ do timeout. | Product/Payment owner |
+
+## 9. Contract tích hợp và phục hồi
+
+### 9.1 Snapshot và quyền truy cập
+
+- Lấy buyer ID từ ngữ cảnh Gateway đã xác thực. Gọi Auth `GET /api/v1/internal/checkout-buyers/{buyerId}/addresses/{addressId}` với `X-Internal-Service-Token` của Auth. Response `data.buyer_user_id`, `buyer_email`, `address_id`, `address_snapshot` đã map `recipient_name` từ `recipient`. `district` có thể null. Auth trả 404 nếu địa chỉ bị xoá hoặc không thuộc buyer. Không dùng email/địa chỉ do client tự khai.
+- Pickup dùng `GET /api/v1/internal/shops/{shopId}/pickup-address`. Map `contact_phone` sang `phone`, ghép `address` với `contact_name` cho Shipment. Shop chưa có kho trả 409. COD chỉ hợp lệ khi mọi shop có `cod_enabled=true`; nếu không, trả 409 `CHECKOUT_COD_UNAVAILABLE` trước khi giữ lượt hoặc kho.
+- Catalog `GET /api/v1/products/{productId}` trả `data`. Kiểm tra product ACTIVE, shop khớp Cart, SKU hiện diện, giá VND dương. `shop.name` phải có để tạo Order; thiếu thì trả dependency unavailable. Thuộc tính SKU là object, ghép nhãn từ definitions theo key ổn định. `tax_rate_bps=null` là chưa xác định, trả 503 và không phát hành hoá đơn với VAT giả 0. Giá 0% chỉ dùng khi Catalog trả số 0.
+- Inventory availability tối đa 100 SKU mỗi request, chia lô nếu cần. Reserve và release dùng token Inventory và key cố định. Shipment quote cần `from_shop_id`, hai address snapshot, `items` gồm sku_id, product_id, title, quantity. `fee=null`, carrier unavailable hoặc timeout đều không được coi là phí 0. Cấu hình carrier rõ theo môi trường; MOCK chỉ dùng ở local/test/staging.
+- Cart dùng `/api/v1/internal/carts/{buyerUserId}`. Bỏ `item_ids` khi đọc toàn giỏ, không gửi query rỗng. Kiểm tra `data.cart_id` khớp request. Lưu `item_revision` của snapshot place cho từng item; cleanup gửi `{cart_id, checkout_group_id, item_ids, expected_item_revisions: {item_id: revision}}`. Retry giữ nguyên payload. Cart có thể trả skipped_modified_item_ids; giữ nguyên dòng đã sửa.
+
+### 9.2 Order và deadline
+
+- `POST /internal/orders` dùng `X-Internal-Service-Token`, `Idempotency-Key=checkout_group_id`. Root gồm `checkout_group_id`, `buyer:{user_id,email}`, `payment_method`, `reservation_expires_at`, `address_snapshot`, `orders[]`. Mỗi order gồm `order_id`, `reservation_id`, `shop:{shop_id,shop_name}`, `items[]`, `amounts`, `applied_vouchers[]` theo Order API §3.7. `amounts.discount=shop_discount+platform_discount`. Items có `order_item_id`, product/SKU, snapshot tên, giá, quantity, line_total, tax_rate_bps, tax_amount, discount_allocated. Discount từng dòng chỉ gồm giảm tiền hàng.
+- Chọn một deadline UTC cho cả group và gửi cùng `expires_at` trong mọi reserve. Persist deadline và kết quả từng reserve. Order chỉ nhận một `reservation_expires_at` ở root. Sau khi reserve, lưu nguyên body Order trước khi gửi.
+- Order create replay trả snapshot gốc. Lookup `GET /internal/orders?checkout_group_id=` trả trạng thái hiện tại và payment action mới nếu có. COD bắt đầu `PENDING_INVENTORY`, có deadline thật, chỉ xác nhận khi Order commit kho thành công. VNPAY có thể trả `RETRY_LATER`.
+- `POST /internal/orders/checkout-groups/{groupId}/abort` dùng token Order. Order khóa cùng bản ghi fence với create. `data.status=ABORTED` bảo đảm create về sau bị từ chối; `CREATED` yêu cầu lookup. Giữ fence ABORTED bền vững để request đến muộn không tạo đơn. Chỉ release sau ABORTED, kể cả khi lookup trước đó rỗng. Khi CREATED, Order sở hữu commit/release. Token sai, conflict và timeout phải được phân loại, không tự suy ra đơn chưa tồn tại.
+
+### 9.3 Khôi phục sau crash
+
+Worker quét cả PENDING và RECONCILING để phục hồi crash trước khi gửi Order.
+
+Trước mỗi side effect, lưu intent, key, deadline và payload vào DB. Worker nhận lease theo group để tránh hai worker xử lý đồng thời. Reserve mất response thì replay cùng key/body trong thời hạn, lưu reservation trả về. Không biết kết quả thì giữ trạng thái phục hồi và chờ hết TTL hoặc đối soát; không tạo key mới. Sau deadline, fence Order trước khi giải phóng các reservation đã biết; reservation chưa biết sẽ hết hạn ở Inventory. Release retry cùng key, body `{reason:"CHECKOUT_FAILED"}`. Chỉ đánh dấu FAILED sau khi các bước bù trừ đã hoàn tất hoặc được đối soát hết hạn. Không nhả voucher khi Order còn có thể tạo đơn.
+
+Outbox cleanup chỉ chạy sau khi biết Order đã tạo. Lưu payload revision nguyên vẹn trong job nội bộ có kiểm soát truy cập. Event Kafka voucher chỉ chứa trường cho phép. Lưu response place và intent cleanup cùng transaction với trạng thái ORDERS_CREATED và redemption. Cùng key khác payload trả 409; cùng key khi đang phục hồi trả 409 CHECKOUT_IN_PROGRESS.
+
+Place kiểm tra idempotency trước khi kiểm tra hạn quote_token. Replay của request đã hoàn tất vẫn trả snapshot sau khi token hết hạn. Request mới với token hết hạn trả 409 CHECKOUT_PRICE_CHANGED. Token chỉ chứa dữ liệu đã băm và thời hạn, không chứa PII. Status endpoint xác thực ownership trước khi gọi Order.
+
+### 9.4 Đồng thời và tiền
+
+- Khoá các voucher theo thứ tự ID bằng `SELECT ... FOR UPDATE` trong transaction hold. Dưới khoá, đếm HELD/REDEEMED của buyer và kiểm tra usage_limit, sau đó tăng used_count và insert redemption. Mọi release/redeem dùng cùng khoá và chuyển trạng thái có điều kiện.
+- Tính VAT bằng số nguyên `round_half_up(line_net * rate_bps / (10000 + rate_bps))`, dùng BigInteger hoặc phép toán kiểm overflow. Phân bổ phần dư bằng thương và số dư nguyên, tie-break theo ID. Sau khi áp trần giữ 1 VND/đơn, tổng redemption và applied_vouchers phải bằng số giảm thực tế đã phân bổ.
+- Recalculate chỉ hợp nhất tập order đã huỷ, không khôi phục order đã huỷ bởi request cũ. Dùng điều kiện voucher snapshot lúc place. Khoá group, lưu idempotency response và adjustment trong cùng transaction. `absorbed_amount` được ghi theo trạng thái hiện tại, tránh cộng lại qua retry. Mỗi voucher/order có thể có adjustment riêng.

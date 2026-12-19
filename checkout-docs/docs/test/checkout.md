@@ -35,7 +35,7 @@ Tài liệu này là **tổng quan** test của Checkout Service và case checko
 
 | ID | Endpoint/case | Expected |
 |---|---|---|
-| CO-API-01 | `GET /checkout/shipping-fee` valid / address của user khác / Shipment down | `200`; `403 CHECKOUT_FORBIDDEN`; `503 CHECKOUT_DEPENDENCY_UNAVAILABLE`. |
+| CO-API-01 | `GET /checkout/shipping-fee` valid / address của user khác / Shipment down | `200`; `400 CHECKOUT_ADDRESS_INVALID`; `503 CHECKOUT_DEPENDENCY_UNAVAILABLE`. |
 | CO-API-02 | `POST /checkout/preview` valid | Total + warnings; không gọi reserve, không gọi `order-service`, không ghi DB. |
 | CO-API-03 | `POST /checkout` VNPAY nhiều shop | `201`, group + đơn con, `PENDING_PAYMENT`, `payment_next_action` từ `order-service`. |
 | CO-API-04 | `POST /checkout` hết hàng / giá đổi | `409`; không gọi `order-service`; voucher `RELEASED`; group `FAILED`. |
@@ -47,11 +47,13 @@ Tài liệu này là **tổng quan** test của Checkout Service và case checko
 
 ### 3.1 Saga/reliability
 
+Kiểm thêm contract Auth địa chỉ hai cấp và ownership, Cart revision khi buyer sửa giỏ, COD không được shop hỗ trợ, quote fee null, status lấy QR mới từ Order. Kiểm token preview hết hạn, thay đổi giá/phí và replay place sau khi token hết hạn. Kiểm crash sau từng reserve và request create đến muộn sau abort.
+
 | ID | Case | Expected |
 |---|---|---|
 | CO-INT-01 | Reserve thành công, `order-service` trả 4xx | Release mọi reservation của group, nhả voucher, group `FAILED`, không đơn mồ côi. |
 | CO-INT-02 | `order-service` timeout, đơn thực ra đã tạo | Group `RECONCILING`; job gọi lại `POST /internal/orders` cùng key → nhận response đã lưu (có `payment_next_action`) → `ORDERS_CREATED`, redemption `REDEEMED`; buyer retry `POST /checkout` nhận đúng response đó. |
-| CO-INT-03 | `order-service` timeout, đơn không tạo, quá TTL | `GET /internal/orders?checkout_group_id=` trả `orders=[]` → release mọi reservation + voucher, group `FAILED`. |
+| CO-INT-03 | Order timeout, quá TTL, create có thể đến muộn | Abort trả ABORTED mới release kho/voucher; create muộn bị 409. Abort timeout giữ RECONCILING. |
 | CO-INT-04 | `cart-service` down sau khi tạo đơn | Response `201` bình thường; job `checked-out` retry tới khi xong. |
 | CO-INT-05 | Giỏ 2 shop, reserve shop A thành công, shop B hết hàng | Mỗi shop một lời gọi reserve (`order_intent_id = order_id`); release reservation shop A, nhả voucher, `409 CHECKOUT_STOCK_UNAVAILABLE`. Thành công thì `orders[].reservation_id` khác nhau. |
 | CO-INT-06 | Buyer retry `POST /checkout` cùng key khi group `RECONCILING` | `409 CHECKOUT_IN_PROGRESS`; không tạo group/reservation mới. |
@@ -73,7 +75,7 @@ Mọi case dưới đây là **số cụ thể**, không phải mô tả. Cài �
 | CO-CALC-08 | Thứ tự áp dụng | Platform `min_order` kiểm trên `Σ(subtotal_s − shop_discount_s)`, **không** trên subtotal gốc. Voucher platform `min_order=1tr` + giỏ 1.2tr + shop voucher 300k → base 900k → **không** đủ điều kiện |
 | CO-CALC-09 | Thuế 10%, tiền hàng sau giảm 1.062.000 | `tax = 96.545` (làm tròn nửa lên); `grand_total` **không đổi** khi thuế thay đổi |
 | CO-CALC-10 | Hai item khác thuế suất (10% và 5%) trong cùng đơn | Thuế tính **theo từng dòng** rồi cộng, không dùng thuế suất trung bình |
-| CO-CALC-11 | `tax_rate_bps` thiếu trong response Product | Coi như `0`, ghi log cảnh báo, **không** chặn checkout |
+| CO-CALC-11 | `tax_rate_bps` thiếu/null trong response Product | 503 CHECKOUT_DEPENDENCY_UNAVAILABLE; số 0 hợp lệ được chấp nhận |
 | CO-CALC-12 | Preview vs place cùng giỏ, cùng voucher, giá không đổi | `grand_total` khớp **chính xác** giữa hai endpoint |
 | CO-CALC-13 | Gửi 2 mã cùng `scope=PLATFORM` | `400 CHECKOUT_VOUCHER_SLOT_CONFLICT`; không tạo đơn |
 | CO-CALC-14 | Gửi mã `SHOP` của shop không có trong giỏ | Bỏ qua mã đó, trả `warning VOUCHER_NOT_APPLICABLE`, **vẫn** đặt hàng thành công |

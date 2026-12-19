@@ -66,6 +66,8 @@ Lý do: Payment-Wallet (đã có code) chốt `orders[].amount` của từng đ�
 3. Kiểm lại `min_order` của từng mã `PLATFORM`/`FREESHIP` còn giữ, trên base của các đơn còn lại. Không còn đủ → **vẫn giữ** phần giảm cho đơn còn lại (không truy thu buyer); ghi `voucher_adjustments` loại `VOUCHER_ADJUSTMENT_ABSORBED` với `absorbed_amount` = phần giảm của mã đó trên đơn còn lại (sàn chịu dù điều kiện không còn đúng, để Finance theo dõi).
 4. Huỷ **toàn bộ** nhóm → nhả tất cả voucher, `used_count` trả về nguyên trạng.
 
+Đọc điều kiện và phân bổ đã snapshot lúc place. Dưới khóa group, hợp nhất tập cancelled IDs, bỏ qua trạng thái cũ và không hồi sinh đơn đã huỷ. Tính `absorbed_amount` từ tập đơn còn lại hiện tại, lưu theo giá trị tuyệt đối. Cùng idempotency key trả response đã lưu; payload khác trả conflict. Order phải bỏ qua kết quả cũ khi đã có yêu cầu hủy mới hơn.
+
 `order-service` vẫn gửi `payment_captured` của từng đơn còn lại để ghi audit; v1 không dùng cờ này để tính. Khi Payment-Wallet có API sửa số tiền payment, có thể bật lại việc phân bổ lại (`REALLOCATED`) mà không đổi shape API.
 
 ### 3.4 Vòng đời lượt dùng (redemption)

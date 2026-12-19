@@ -72,7 +72,9 @@ Phần giảm **đã phân bổ về từng đơn con** lưu ở `order_vouchers
 |---|---|
 | `vouchers` | unique `(scope, shop_id, code)` (normalized; MySQL coi `NULL` khác nhau nên dùng cột sinh `shop_key = COALESCE(shop_id, 0x00)`); `(scope,status,starts_at,expires_at)`; `(shop_id,status,starts_at,expires_at)`; `(status,expires_at)` |
 | `voucher_redemptions` | unique `(voucher_id, checkout_group_id)`; `(user_id, voucher_id, status)` cho giới hạn mỗi buyer; `(user_id, redeemed_at)`; `(order_id)` |
-| `voucher_adjustments` | `(checkout_group_id, created_at)`; unique `(idempotency_key, order_id)` |
+| `voucher_adjustments` | `(checkout_group_id, created_at)`; unique `(idempotency_key, order_id, voucher_id, type)` với voucher_id bắt buộc cho adjustment theo voucher; group adjustment dùng khóa riêng không null. |
+
+Mỗi buyer tối đa một HELD/REDEEMED cho một voucher. Khóa row voucher trước khi kiểm tra redemption và cập nhật used_count trong cùng transaction. Mọi hold/release dùng cùng khóa theo thứ tự voucher ID.
 
 ## 5. Enum và rules
 

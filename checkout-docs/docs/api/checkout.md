@@ -17,7 +17,7 @@ Tài liệu này là **tổng quan** API của Checkout Service và chi tiết e
 | Timestamp | ISO-8601 UTC; DB UTC `DATETIME(6)`. |
 | Money | Integer VND, `currency=VND`; không float. |
 | Pagination | `page` từ 1, `size` mặc định 20, max 100; meta trả `request_id,page,size,total,total_pages`. |
-| Idempotency | `Idempotency-Key` bắt buộc với `POST /checkout`, voucher mutation và recalculate; giữ 24h. |
+| Idempotency | `Idempotency-Key` bắt buộc với `POST /checkout`, voucher mutation và recalculate; giữ ít nhất 24h, không xoá khi saga còn phục hồi. |
 | Response | `{data,meta:{request_id}}`; error `{error:{code,message,details,trace_id}}`. |
 | Log | JSON theo LLD §2.1; không log token/address/payload giỏ. |
 | Retry | Gateway không retry mutation; service dùng saga/idempotency. |
@@ -43,6 +43,7 @@ Tài liệu này là **tổng quan** API của Checkout Service và chi tiết e
 | 15 | `POST /internal/checkout-groups/{checkoutGroupId}/recalculate` | Internal (`order-service`) | Tính lại voucher khi huỷ đơn con. | ⏳ |
 | 16 | `GET /health/live` | Internal/ops | Liveness process-only (Gateway active healthcheck). | ⏳ |
 | 17 | `GET /health/ready` | Internal/ops | Readiness MySQL/Kafka. | ⏳ |
+| 18 | `GET /checkout/{checkoutGroupId}/status` | Buyer | Trạng thái đơn và payment action hiện tại. | ⏳ |
 
 Chi tiết #4–#14 ở `docs/api/voucher.md`. Path buyer/seller/admin giữ nguyên như thời Order-Commerce; Gateway chỉ đổi upstream.
 
@@ -53,8 +54,8 @@ Chi tiết #4–#14 ở `docs/api/voucher.md`. Path buyer/seller/admin giữ ngu
 | Query | Kiểu | Bắt buộc | Ràng buộc |
 |---|---|---|---|
 | `from_shop_id` | string | Có | — |
-| `to_address_id` | string | Có | Phải thuộc buyer, nếu không → `403 CHECKOUT_FORBIDDEN` |
-| `items` | array | Có | `sku_id:quantity`, tối đa 100 dòng |
+| `to_address_id` | string | Có | Phải thuộc buyer, nếu không → `400 CHECKOUT_ADDRESS_INVALID` |
+| `items` | array | Có | Lặp query `items=product_id:sku_id:quantity`, tối đa 100 dòng |
 
 ```json
 {
@@ -70,6 +71,8 @@ Chi tiết #4–#14 ở `docs/api/voucher.md`. Path buyer/seller/admin giữ ngu
 
 Giá lấy từ Shipment `POST /api/v1/internal/shipping/quote` (`shipment-docs/docs/api/shipment.md` §3.2; header `X-Internal-Service-Token`). Dependency down → `503 CHECKOUT_DEPENDENCY_UNAVAILABLE` (UI phải cho retry, không tự đặt fee = 0).
 
+Checkout đọc Catalog theo product_id để xác minh SKU thuộc shop và lấy title cho quote. Truyền địa chỉ buyer và pickup snapshot từ Auth User. Quote có fee null thì trả 503.
+
 ### 3.2 `POST /checkout/preview`
 
 Tính lại toàn bộ tiền trước khi đặt. **Không reserve kho, không charge.**
@@ -84,7 +87,6 @@ Tính lại toàn bộ tiền trước khi đặt. **Không reserve kho, không 
 ```json
 {
   "data": {
-    "checkout_group_id": "group-01912f90",
     "shops": [
       {
         "shop_id": "shop-01912f31",
@@ -108,6 +110,7 @@ Tính lại toàn bộ tiền trước khi đặt. **Không reserve kho, không 
         "shop_total": 1094000
       }
     ],
+    "quote_token": "<signed-preview-token>",
     "summary": {
       "subtotal": 1180000,
       "shipping_fee": 32000,
@@ -125,11 +128,11 @@ Tính lại toàn bộ tiền trước khi đặt. **Không reserve kho, không 
 }
 ```
 
-`warnings` không chặn đặt hàng; UI phải hiển thị để buyer xác nhận lại. Mã warning: `PRICE_CHANGED`, `STOCK_LOW`, `ITEM_UNAVAILABLE`, `VOUCHER_NOT_APPLICABLE`. Item `ITEM_UNAVAILABLE` sẽ bị loại khỏi `POST /checkout`.
+`warnings` không tạo đơn; UI hiển thị để buyer xác nhận lại. Mã warning: `PRICE_CHANGED`, `STOCK_LOW`, `ITEM_UNAVAILABLE`, `VOUCHER_NOT_APPLICABLE`. Khi place, item không còn bán trả 409 CHECKOUT_PRODUCT_UNAVAILABLE; buyer phải sửa lựa chọn.
 
 ### 3.3 `POST /checkout`
 
-Headers: `Idempotency-Key` bắt buộc. Request:
+Headers: `Idempotency-Key` bắt buộc. Request gồm `quote_token` từ preview để xác nhận giá và phí đã hiển thị. Ví dụ
 
 ```json
 {
@@ -137,6 +140,7 @@ Headers: `Idempotency-Key` bắt buộc. Request:
   "selected_item_ids":["item-1","item-2"],
   "address_id":"address-1",
   "payment_method":"VNPAY",
+  "quote_token":"<signed-preview-token>",
   "voucher_ids":["vch-01912fc7","vch-01912fc3","vch-01912fc9"]
 }
 ```
@@ -166,14 +170,14 @@ Response `201` — **COD** (đơn chốt ngay):
 
 | Field | VNPAY | COD |
 |---|---|---|
-| `status` | `PENDING_PAYMENT` | `CONFIRMED` |
+| `status` | `PENDING_PAYMENT` | `PENDING_INVENTORY` cho đến khi Order xác nhận commit |
 | `payment_status` | `PENDING` | `PENDING_COD` |
 | `payment_next_action.type` | `VNPAY_QR` | `NONE` |
-| `reservation_expires_at` | timestamp — hết hạn thì đơn bị huỷ | `null` — kho đã commit ngay, không có hạn |
+| `reservation_expires_at` | timestamp | timestamp thực khi tạo đơn |
 
 Checkout đọc lại Product/giá, giữ lượt voucher, reserve Inventory rồi gọi `order-service` `POST /internal/orders` (saga ở `docs/lld/checkout.md` §3.3). Inventory được reserve **riêng cho từng đơn con** nên mỗi phần tử `orders[]` có `reservation_id` riêng. Reserve fail ở bất kỳ shop nào thì không tạo đơn, release các reservation đã giữ và nhả voucher; retry cùng `Idempotency-Key` trả cùng response. Retry trong lúc kết quả tạo đơn chưa rõ (group `RECONCILING`) → `409 CHECKOUT_IN_PROGRESS`. `order_id`, `order_number`, `status`, `payment_status`, `payment_next_action` lấy nguyên từ response của `order-service`.
 
-Với COD, `order-service` gọi Inventory `commit` ngay khi tạo đơn (không có bước chờ tiền), nên `reservation_expires_at` là `null` và đơn không bị job payment-timeout đụng tới. FE **không** được hiển thị đồng hồ đếm ngược thanh toán cho đơn COD.
+Với COD, Order lưu commit intent và xác nhận sau khi Inventory trả COMMITTED. FE không hiển thị đồng hồ đếm ngược thanh toán cho COD. Response 201 chưa bảo đảm đơn đã CONFIRMED.
 
 Nếu Payment-Wallet lỗi khi `order-service` tạo payment cho đơn VNPAY, đơn vẫn được tạo và `payment_next_action.type = "RETRY_LATER"`; FE hiển thị đơn chờ thanh toán, đơn tự huỷ khi hết hạn (`docs/lld/checkout.md` §3.3).
 
@@ -254,3 +258,15 @@ Bảng đầy đủ ở `docs/lld/checkout.md` §7 (prefix `CHECKOUT_`, đổi t
 | 3 | Shipping fee dùng Shipment quote; carrier thật chưa có adapter. | Ảnh hưởng total/timeout. | Shipment owner |
 | 4 | Đã chốt: 3 slot voucher (`PLATFORM`/`SHOP`/`FREESHIP`), thứ tự shop→platform→freeship (`docs/lld/checkout.md` §3.2). | — | Đã đóng |
 | 5 | Seller cancel/refund policy chưa đủ trong HLD. | Ảnh hưởng recalculate/compensation. | Product/Finance |
+
+### Quy tắc tích hợp
+
+- Khi đặt, địa chỉ được đọc qua Auth User `GET /api/v1/internal/checkout-buyers/{buyerId}/addresses/{addressId}` với token nội bộ. 404 được ánh xạ thành lỗi địa chỉ không hợp lệ. `district` có thể null. Buyer ID lấy từ Gateway.
+- Nếu một shop có `cod_enabled=false`, trả 409 `CHECKOUT_COD_UNAVAILABLE` trước khi giữ kho.
+- Giá trị thuế null từ Catalog và phí ship null từ Shipment trả 503 `CHECKOUT_DEPENDENCY_UNAVAILABLE`. Thuế 0 và phí 0 chỉ hợp lệ khi nguồn trả rõ số 0.
+- Replay cùng key trả response place đã lưu. Sau `RETRY_LATER`, FE gọi `GET /checkout/{checkoutGroupId}/status` để lấy payment action hiện tại.
+- Sau deadline, chỉ nhả kho/voucher khi Order xác nhận abort fence `ABORTED`; xem LLD §9.2–9.3.
+
+### 3.5 `GET /checkout/{checkoutGroupId}/status`
+
+Buyer chỉ đọc group thuộc mình. Checkout gọi Order lookup và trả `{data:{checkout_group_id,orders,payment_next_action},meta}`. Nếu chưa có QR, trả `RETRY_LATER`; COD trả `NONE`. Group đang phục hồi trả 409 CHECKOUT_IN_PROGRESS. Không tạo payment hoặc thay đổi đơn.
