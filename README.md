@@ -20,6 +20,8 @@ Tài liệu thiết kế (HLD, Frontend) và tài liệu từng service (API Spe
 | Notification | [`notification-docs`](notification-docs/docs) | `notification-service` @ `main` (`6c6d9a2`) | 🟡 | Chưa xử lý `payment.expired`/`payment.refunded`; chưa có template `message-received-v1`. |
 | Message | [`message-docs`](message-docs/docs) | `message-service` @ `main` (`bb00012`) | ⏳ | Repo chỉ có `README.md`. |
 | Rating & Comment | [`rating-comment-docs`](rating-comment-docs/docs) | `rating-comment-service` @ `main` (`355daa3`) | ⏳ | Repo chỉ có `README.md`. |
+| Recommendation | [`recommendation-docs`](recommendation-docs/docs) | chưa có repo (`recommendation-service`) | ⏳ | Thiết kế 2026-12-19: Python FastAPI, 4-Stage Pipeline (ES kNN HNSW + Redis + LightGBM ONNX + Decision Layer), Training Worker tự động & A/B Gate. |
+| Inventory Forecast | [`inventory-forecast-docs`](inventory-forecast-docs/docs) | chưa có repo (`inventory-forecast-service`) | ⏳ | Thiết kế 2026-12-19: Python FastAPI, dự báo nhu cầu LightGBM Quantile (P50/P90 ONNX) + Croston SBA, phân loại ABC-XYZ, tính ROP/EOQ/Safety Stock, Outbox cảnh báo tồn kho & Dev Time-Travel Simulator. |
 | API Gateway | [`api-gateway-docs`](api-gateway-docs/docs) | chưa có repo | ⏳ | Thiết kế Kong 3.x DB-less. |
 | Web (frontend) | [`FrontendDesign`](FrontendDesign) | `web-service` @ `develop` (`9619c4f`) | — | Ngoài phạm vi doc service. |
 
