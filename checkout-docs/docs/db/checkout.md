@@ -1,7 +1,11 @@
 # Database — Checkout Service
 
-> Nguồn: `docs/lld/checkout.md` · `docs/lld/voucher.md` · HLD `EcommercePlatform-v4(6).excalidraw` · Code: chưa có repo (`ecommerce-taca/checkout-service`) · Cập nhật: `2026-11-01`
-> Trạng thái triển khai: ⏳ Chưa triển khai — tách từ Order-Commerce ngày 2026-11-01; toàn bộ nội dung là thiết kế, dùng làm spec cho lần triển khai đầu.
+## Ghi chú rollout Giai đoạn 9
+
+Checkout dùng Flyway V001–V005. V010 thuộc Order và thêm bảng `checkout_creation_fences`. Triển khai Order trước Checkout, kiểm migration từ V009 và giữ bảng fence khi rollback ứng dụng. Runbook nằm trong `checkout-service/ops/release-runbook.md`.
+
+> Nguồn: `docs/lld/checkout.md` · `docs/lld/voucher.md` · HLD `EcommercePlatform-v4(6).excalidraw` · Code: checkout-service · Xem trạng thái nghiệm thu tại [release](../release.md)
+> Trạng thái triển khai: Đã có mã Checkout cho các giai đoạn 1–8. Giai đoạn 9 đang nghiệm thu tích hợp; xem release.md.
 > Baseline: MySQL 8.4/InnoDB · database riêng `checkoutdb`
 
 Tài liệu này là **tổng quan** DB của Checkout Service: quy ước, quan hệ, bảng checkout, bảng dùng chung, migration và seed. Bảng voucher chi tiết ở `docs/db/voucher.md`.

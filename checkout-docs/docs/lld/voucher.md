@@ -1,7 +1,7 @@
 # LLD — Checkout Service · Voucher
 
-> Nguồn: `docs/api/voucher.md` · `docs/db/voucher.md` · `docs/test/voucher.md` · Code: chưa có repo (`ecommerce-taca/checkout-service`) · Cập nhật: `2026-11-01`
-> Trạng thái triển khai: ⏳ Chưa triển khai — tách từ Order-Commerce ngày 2026-11-01; toàn bộ nội dung là thiết kế, dùng làm spec cho lần triển khai đầu.
+> Nguồn: `docs/api/voucher.md` · `docs/db/voucher.md` · `docs/test/voucher.md` · Code: checkout-service · Xem trạng thái nghiệm thu tại [release](../release.md)
+> Trạng thái triển khai: Đã có mã Checkout cho các giai đoạn 1–8. Giai đoạn 9 đang nghiệm thu tích hợp; xem release.md.
 > Tech stack đã chốt: Java 25 · Spring Boot · MySQL 8.4 `checkoutdb` · Kafka outbox
 
 Phần **Voucher** của Checkout Service. Quy ước chung, mã lỗi đầy đủ và giả định nằm ở `checkout.md`.

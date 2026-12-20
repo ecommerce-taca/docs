@@ -1,7 +1,11 @@
 # Test Plan — Checkout Service
 
-> Nguồn: `docs/lld/checkout.md` · `docs/api/checkout.md` · `docs/db/checkout.md` · Code: chưa có repo (`ecommerce-taca/checkout-service`) · Cập nhật: `2026-11-01`
-> Trạng thái triển khai: ⏳ Chưa triển khai — tách từ Order-Commerce ngày 2026-11-01; toàn bộ nội dung là thiết kế.
+## Giai đoạn 9
+
+`mvn -B verify` chạy unit và integration Testcontainers. Kiểm thêm giới hạn Catalog, deadline, cấu hình production, trace và quyền scrape metrics. Live test phụ thuộc môi trường riêng và được bật bằng biến môi trường. Gate Gateway JWT thật, COD/VNPAY toàn chuỗi, staging canary/rollback và alert delivery cần bằng chứng riêng theo [release](../release.md).
+
+> Nguồn: `docs/lld/checkout.md` · `docs/api/checkout.md` · `docs/db/checkout.md` · Code: checkout-service · Xem trạng thái nghiệm thu tại [release](../release.md)
+> Trạng thái triển khai: Đã có mã Checkout cho các giai đoạn 1–8. Giai đoạn 9 đang nghiệm thu tích hợp; xem release.md.
 > Môi trường: Spring Boot/Java 25, JUnit 5, MockMvc, Testcontainers (MySQL 8.4, Kafka), WireMock cho service phụ thuộc
 
 Tài liệu này là **tổng quan** test của Checkout Service và case checkout. Case voucher ở `docs/test/voucher.md`.

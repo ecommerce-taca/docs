@@ -1,7 +1,11 @@
 # API Spec — Checkout Service
 
-> Nguồn: `docs/lld/checkout.md` · `docs/db/checkout.md` · `docs/test/checkout.md` · Code: chưa có repo (`ecommerce-taca/checkout-service`) · Cập nhật: `2026-11-01`
-> Trạng thái triển khai: ⏳ Chưa triển khai — tách từ Order-Commerce ngày 2026-11-01; toàn bộ nội dung là thiết kế, dùng làm spec cho lần triển khai đầu.
+## Ghi chú nghiệm thu Giai đoạn 9
+
+Route công khai cần Gateway inject actor và `X-Gateway-Service-Token`. Các route internal cần `X-Internal-Service-Token` và phải bị chặn ở Gateway. Preview trả `quote_token`; place yêu cầu token và `Idempotency-Key`. Sau mất response, truy vấn status theo group hoặc retry cùng key và body. Xem [hướng dẫn tích hợp](../release.md).
+
+> Nguồn: `docs/lld/checkout.md` · `docs/db/checkout.md` · `docs/test/checkout.md` · Code: checkout-service · Xem trạng thái nghiệm thu tại [release](../release.md)
+> Trạng thái triển khai: Đã có mã Checkout cho các giai đoạn 1–8. Giai đoạn 9 đang nghiệm thu tích hợp; xem release.md.
 > Base path: `/api/v1` · Spring Boot/Java 25 · Auth qua Gateway · `X-Request-ID`/W3C trace dùng chuẩn chung
 
 Tài liệu này là **tổng quan** API của Checkout Service và chi tiết endpoint checkout. Chi tiết endpoint voucher ở `docs/api/voucher.md`.
