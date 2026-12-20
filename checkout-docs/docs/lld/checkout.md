@@ -1,7 +1,11 @@
 # LLD — Checkout Service
 
-> Nguồn: `docs/api/checkout.md` · `docs/db/checkout.md` · `docs/test/checkout.md` · HLD `EcommercePlatform-v4(6).excalidraw` · Penpot `New File 1.penpot.zip` · Code: chưa có repo (`ecommerce-taca/checkout-service`) · Cập nhật: `2026-11-01`
-> Trạng thái triển khai: ⏳ Chưa triển khai — tách từ Order-Commerce ngày 2026-11-01; toàn bộ nội dung là thiết kế, dùng làm spec cho lần triển khai đầu.
+## Ghi chú vận hành Giai đoạn 9
+
+Catalog giới hạn số lượt HTTP đồng thời theo instance, mặc định 16. Luồng đọc preview và xác minh place dùng ngân sách 4.500 ms cho các lời gọi dependency. Outbox và saga có chỉ số DLQ, backlog và thời điểm refresh tại `/actuator/prometheus` qua token nội bộ. Gateway và FE cần được xác minh theo [hợp đồng rollout](../release.md).
+
+> Nguồn: `docs/api/checkout.md` · `docs/db/checkout.md` · `docs/test/checkout.md` · HLD `EcommercePlatform-v4(6).excalidraw` · Penpot `New File 1.penpot.zip` · Code: checkout-service · Xem trạng thái nghiệm thu tại [release](../release.md)
+> Trạng thái triển khai: Đã có mã Checkout cho các giai đoạn 1–8. Giai đoạn 9 đang nghiệm thu tích hợp; xem release.md.
 > Tech stack đã chốt: Java 25 · Spring Boot · MySQL 8.4 `checkoutdb` · Kafka outbox · REST với Cart/Order/Product/Inventory/Shipment/Auth
 
 Tài liệu này là **tổng quan** của Checkout Service và phần checkout. Phần voucher nằm ở `voucher.md` cùng thư mục; mỗi file cùng tên ở `docs/api/`, `docs/db/`, `docs/test/` là phần API/DB/test tương ứng.

@@ -239,3 +239,14 @@ Một lượt rà contract chi tiết sau PR tách service tìm thêm 12 điểm
 | F01 | Reconcile gửi lại "cùng body" nhưng DB Checkout không lưu đủ field để dựng lại (email, địa chỉ, snapshot item, hạn reservation). | Lưu nguyên body vào `checkout_groups.order_create_request` trước lần gọi Order đầu tiên; reconcile gửi lại đúng body đó. |
 | F02 | Cart hứa giữ `Idempotency-Key` 24h nhưng chỉ lưu 20 key mỗi giỏ. | Collection riêng `cart_idempotency_keys` (TTL 24h, không giới hạn số key), ghi cùng transaction với giỏ. |
 | F03 | Test plan Cart và ghi chú Catalog còn nói Cart dùng batch. | Đổi sang `GET /products/{productId}`, thêm case SKU vắng/timeout/cache. |
+
+## Checkout Giai đoạn 9 — trạng thái nghiệm thu
+
+| Hạng mục | Bằng chứng và trạng thái |
+|---|---|
+| Order fence | Order `d940ee2`, V010 thêm bảng fence. Rollout Order trước Checkout. Cần xác minh nâng cấp V009 → V010 tại staging. |
+| Checkout | Nhánh `feat/checkout-release-hardening`, nền `e0e4db4`. Unit và Testcontainers chạy bằng `mvn -B verify`; live test bật riêng. |
+| Contract dependency | Cart `b21b47a`, Auth `abbbc61`, Catalog `c4b82b6`, Inventory `36e61df`, Shipment `d176afb`, Payment `2e6b133`, Notification `6c6d9a2`. Đây là SHA đã đọc trong workspace. |
+| Gateway | Chưa có repo triển khai Kong trong workspace. Cần JWT thật, kiểm strip/inject header và chặn internal route. |
+| FE | `web-service` `5a8bcab`: trang checkout còn gửi voucher code, tự tính tiền và gọi Order. Cần chuyển sang preview/place/status của Checkout. |
+| E2E và vận hành | Còn mở gate COD/VNPAY toàn chuỗi, đối soát Payment/Inventory/invoice/Kafka, tải tranh SKU/voucher, mất response, hủy, restart, canary/rollback và thử gửi cảnh báo. Xem `checkout-docs/docs/release.md`. |

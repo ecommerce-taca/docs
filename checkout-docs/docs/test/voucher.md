@@ -1,7 +1,7 @@
 # Test Plan — Checkout Service · Voucher
 
-> Nguồn: `docs/lld/voucher.md` · `docs/api/voucher.md` · `docs/db/voucher.md` · Code: chưa có repo (`ecommerce-taca/checkout-service`) · Cập nhật: `2026-11-01`
-> Trạng thái triển khai: ⏳ Chưa triển khai — tách từ Order-Commerce ngày 2026-11-01; toàn bộ nội dung là thiết kế.
+> Nguồn: `docs/lld/voucher.md` · `docs/api/voucher.md` · `docs/db/voucher.md` · Code: checkout-service · Xem trạng thái nghiệm thu tại [release](../release.md)
+> Trạng thái triển khai: Đã có mã Checkout cho các giai đoạn 1–8. Giai đoạn 9 đang nghiệm thu tích hợp; xem release.md.
 > Môi trường: Spring Boot/Java 25, JUnit 5, MockMvc, Testcontainers (MySQL 8.4, Kafka)
 
 Phần **Voucher** của Checkout Service. Chuẩn bị, tiêu chí phát hành và giả định chung ở `docs/test/checkout.md`.
