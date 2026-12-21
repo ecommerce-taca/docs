@@ -1525,3 +1525,27 @@ Chỉ trả địa chỉ chưa xoá thuộc buyer. Token sai hoặc thiếu → 
 | 8 | API error envelope thống nhất `{error:{code,message,details,trace_id}}`; Gateway có thể bọc thêm request metadata. | Nếu các module MFE đã có envelope khác, cần adapter ở Gateway. | Backend leads |
 | 9 | Favorites/Follow (`/users/me/favorites/**`, `/shops/{shopId}/follow`, `/users/me/following`) và public shop profile (`GET /shops/{shopId}`) được bổ sung từ Frontend Design, đặt tại `auth-user`. Favorites chỉ lưu `product_id`; frontend/BFF hydrate qua Product Catalog. | Nếu tách service `engagement` sau này, đổi base path và Gateway route. | Product owner |
 | 10 | `GET /shops/{shopId}` chỉ trả identity + `is_verified` + `follower_count`; `rating_avg`/`product_count` do Product Catalog phục vụ. | Frontend phải gọi 2 nguồn cho Shop hero; hoặc dựng BFF/endpoint tổng hợp. | Product owner + Frontend |
+
+
+---
+
+## 6. Bổ sung API Quản trị (Phase 3B)
+
+> Cập nhật theo triển khai thực tế tại `user-service` (không thay đổi HLD/LLD).
+
+### 6.1 `GET /api/v1/admin/users`
+- **Auth / RBAC:** Yêu cầu JWT hợp lệ và quyền hệ thống `USER_READ` hoặc vai trò `SUPER_ADMIN` (`ScopeType.SYSTEM`).
+- **Query params:**
+  - `status` (tùy chọn): `ACTIVE`, `LOCKED`, `SUSPENDED`, `DELETED` hoặc `ALL`.
+  - `q` (tùy chọn, tối đa 120 ký tự): tìm theo `email_normalized`, `full_name` hoặc `phone_normalized`.
+  - `page` (mặc định `1`, tối thiểu `1`), `size` (mặc định `20`, `1–100`).
+- **Response (`200`):** `{ data: [{ id, email, full_name, phone, status, email_verified, roles[], created_at, updated_at }], meta: { page, size, total, total_pages, request_id } }`. Không trả dữ liệu nhạy cảm (`password_hash`, `failed_login_count`, `locked_until`).
+
+### 6.2 `GET /api/v1/admin/shops`
+- **Auth / RBAC:** Yêu cầu JWT hợp lệ và quyền hệ thống `SHOP_READ` hoặc vai trò `SUPER_ADMIN` (`ScopeType.SYSTEM`).
+- **Query params:**
+  - `status` (tùy chọn): `DRAFT`, `ACTIVE`, `SUSPENDED`, `DELETED` hoặc `ALL`.
+  - `kyc_status` (tùy chọn): `DRAFT`, `PENDING`, `NEEDS_INFO`, `APPROVED`, `REJECTED`, `EXPIRED` hoặc `ALL`.
+  - `q` (tùy chọn, tối đa 120 ký tự): tìm theo `name`, `business_name`, `slug`.
+  - `page` (mặc định `1`), `size` (mặc định `20`, `1–100`).
+- **Response (`200`):** `{ data: [{ id, name, slug, business_name, owner_user_id, status, kyc_status, created_at, updated_at }], meta: { page, size, total, total_pages, request_id } }`. Không trả dữ liệu ngân hàng mã hóa (`bank_account_ciphertext`). Không thay thế hàng đợi `/api/v1/admin/shops/kyc`.

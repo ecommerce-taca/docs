@@ -211,3 +211,20 @@ Verify object HEAD/checksum/type/size trước khi set `READY`; sai metadata tr�
 | 3 | ~~Cửa sổ tạo review chưa chốt~~ → **Đã chốt**: không giới hạn thời gian tạo, chỉ cần `DELIVERED` (xem §3.2). Edit window 30 ngày (§3.3) vẫn giữ baseline. | — | Đã đóng |
 | 4 | Delivered event/fallback Order contract chưa chốt. | Ảnh hưởng eventual eligibility. | Order owner |
 | 5 | Media scan provider chưa chốt. | Ảnh hưởng SCANNING/READY. | Security/DevOps |
+
+
+---
+
+## 6. Bổ sung API Quản trị chỉ đọc (Phase 3B)
+
+> Cập nhật theo triển khai thực tế tại `rating-comment-service` (không thay đổi HLD/LLD).
+
+- **Proxy route:** `local-auth-proxy` định tuyến prefix `/api/v1/admin/reviews` → `rating-comment-service`.
+- **Auth / RBAC:** Yêu cầu `actor.userId` và role thuộc nhóm `SUPER_ADMIN`, `RISK_MANAGER`, `CATALOG_ADMIN`, `SUPPORT_VIEWER`. Chỉ đọc (chưa mở moderation mutation do chưa có policy phê duyệt).
+
+### 6.1 `GET /api/v1/admin/reviews`
+- **Query params:** `status` (tùy chọn: `PUBLISHED`, `HIDDEN`, `DELETED`, `ALL`), `rating` (tùy chọn: số nguyên `1–5`), `q` (tùy chọn: tìm theo `comment`, `product_id`, `shop_id`, `order_id`, `buyer_display_name`), `page` (mặc định `1`), `size` (mặc định `20`, `1–100`).
+- **Response (`200`):** `{ data: [{ review_id, product_id, shop_id, order_id, sku_id, variant_label, rating, comment, status, is_verified_purchase, buyer_display_name, media_count, created_at, edited_at, deleted_at }], meta: { request_id, page, size, total, total_pages } }`.
+
+### 6.2 `GET /api/v1/admin/reviews/{reviewId}`
+- **Response (`200`):** Chi tiết đánh giá kèm danh sách `media` (chỉ trả URL công khai khi `status === READY`). Trả `404 REVIEW_NOT_FOUND` nếu không tồn tại.

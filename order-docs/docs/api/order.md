@@ -450,3 +450,20 @@ Bảng đầy đủ ở `docs/lld/order.md` §7. Endpoint buyer/seller trả: `O
 | 5 | COD ở `PENDING_INVENTORY` cho tới khi Inventory báo `COMMITTED`; response giữ `reservation_expires_at`, hết TTL thì hủy/bù trừ. | Checkout cần giữ trạng thái chờ và chỉ xác nhận sau commit. | Order/Checkout/Inventory owners |
 | 6 | Invoice chỉ đọc được khi `ISSUED`; trigger phát hành và provider PDF chưa chốt. | Không thể hứa invoice email ngay lúc checkout. | Finance/Order owners |
 | 7 | Health readiness body và HTTP status khi MySQL/Kafka down chưa được diagram chỉ định. | Probe triển khai không có contract cố định. | Ops/Order owner |
+
+
+---
+
+## 6. Bổ sung API Quản trị chỉ đọc (Phase 3B)
+
+> Cập nhật theo triển khai thực tế tại `order-service` (không thay đổi HLD/LLD).
+
+- **Proxy route:** `local-auth-proxy` định tuyến prefix `/api/v1/admin/orders` → `/admin/orders` trên `order-service`.
+- **Auth / RBAC:** Yêu cầu `X-User-ID` (UUID hợp lệ) và `X-User-Roles` chứa một trong: `SUPER_ADMIN`, `FINANCE_OPS`, `SUPPORT_VIEWER`. Chỉ đọc, không cung cấp mutation thay đổi trạng thái đơn hàng.
+
+### 6.1 `GET /admin/orders` (`GET /api/v1/admin/orders`)
+- **Query params:** `status` (tùy chọn, enum `OrderStatus`), `q` (tùy chọn: tìm theo `order_number`, `shop_name_snapshot`, `tracking_code`), `page` (mặc định `1`), `size` (mặc định `20`, `1–100`).
+- **Response (`200`):** `{ data: [{ order_id, order_number, status, payment, shipment, shop_id, shop_name, buyer_user_id, buyer_name_masked, grand_total, currency, placed_at }], meta: { request_id, page, size, total, total_pages } }`.
+
+### 6.2 `GET /admin/orders/{orderId}` (`GET /api/v1/admin/orders/{orderId}`)
+- **Response (`200`):** Chi tiết đơn hàng đầy đủ gồm `items`, `applied_vouchers`, `address_snapshot` (đã mask tên/SĐT), `payment`, `shipment`, `amounts`, `buyer_user_id`, `timeline`. Trả `404 ORDER_NOT_FOUND` nếu không tồn tại.

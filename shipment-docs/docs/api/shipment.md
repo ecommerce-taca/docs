@@ -338,3 +338,20 @@ Mã `SHIPMENT_WEBHOOK_REPLAYED` trong thiết kế cũ **không tồn tại** tr
 | 4 | Token nội bộ `X-Internal-Service-Token` là giả định của service; chưa đồng bộ chính sách mTLS/token chung. | Phải đổi khi Gateway/platform chốt. | Platform |
 | 5 | Buyer route so `X-User-ID` với `buyer_user_id` cả khi role `ADMIN` — admin không xem được qua route buyer. | Admin cần route riêng nếu muốn xem. | Product |
 | 6 | Return/exchange, multi-package chưa thuộc v1. | Cần state/fee/refund workflow mới. | Product/Finance |
+
+
+---
+
+## 6. Bổ sung API Quản trị chỉ đọc (Phase 3B)
+
+> Cập nhật theo triển khai thực tế tại `shipment-service` (không thay đổi HLD/LLD).
+
+- **Proxy route:** `local-auth-proxy` định tuyến prefix `/api/v1/admin/shipments` → `shipment-service`.
+- **Auth / RBAC:** Yêu cầu `X-User-ID` và `X-User-Roles` chứa `SUPER_ADMIN` hoặc `SUPPORT_VIEWER`. Chỉ đọc, không thay đổi luồng giao hàng.
+
+### 6.1 `GET /api/v1/admin/shipments`
+- **Query params:** `status` (tùy chọn, enum `ShipmentStatus` hoặc `ALL`), `q` (tùy chọn: tìm theo `order_id`, `order_code`, `tracking_code`, `shop_id`), `page` (mặc định `1`), `size` (mặc định `20`, `1–100`).
+- **Response (`200`):** `{ data: [...shipment views...], meta: { request_id, page, size, total, total_pages } }`.
+
+### 6.2 `GET /api/v1/admin/shipments/{shipmentId}`
+- **Response (`200`):** Chi tiết vận đơn kèm danh sách `timeline` (`status`, `occurred_at`, `source`, `note`). Trả `404 SHIPMENT_NOT_FOUND` nếu không tồn tại hoặc ID không hợp lệ.
