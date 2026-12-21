@@ -2,7 +2,7 @@
 
 > Phase 5 (2026-12-14): Order cancel mutation ghi release/refund/voucher recalc intents cùng transaction; Payment-Wallet có COD void theo order con; Checkout recalculate mới có contract/double, chưa có producer code trong workspace. Seller cancel policy CONFIRMED/PROCESSING trước SHIPPED đã được chốt. Live contract giữa Order và Checkout vẫn 🟡 đến khi Checkout implementation và test liên process đạt.
 
-> Nguồn · Code đối chiếu: `user-auth-service@develop` (`7c268a0`), `Product-Catalog-Service@develop` (`6572ece`), `search-service@develop` (`13d36e3`), `inventory-service@develop` (`92c1454`), `shipment-service@develop` (`a375a41`), `payment-wallet-service@main` (`859b7b1`), `notification-service@main` (`6c6d9a2`). Cart, Checkout, Order (tách từ Order-Commerce ngày 2026-11-01), Message, Rating-Comment chưa có code nên dùng doc làm spec. · Cập nhật: 2026-11-01
+> Baseline đối chiếu ban đầu: `user-auth-service@develop` (`7c268a0`), `Product-Catalog-Service@develop` (`6572ece`), `search-service@develop` (`13d36e3`), `inventory-service@develop` (`92c1454`), `shipment-service@develop` (`a375a41`), `payment-wallet-service@main` (`859b7b1`), `notification-service@main` (`6c6d9a2`). Đây là lịch sử kiểm tra ngày 2026-11-01. Trạng thái Checkout, Cart và Order hiện tại ở bảng §4 và mục Giai đoạn 9 cuối tài liệu.
 > Ký hiệu: ✅ khớp · ❌ đang hỏng luồng dữ liệu · ℹ️ khác hình thức hoặc phần chưa triển khai, giữ nguyên (nhóm B §1) · ⏳ một phía chưa có code, chưa kiểm được end-to-end. · Recheck ngoài 2026-11-01: xem §9.
 
 File này liệt kê mọi contract **giữa** các service: Kafka topic/event, envelope, payload, header, REST gọi chéo, route Gateway, health path, error envelope và tên biến môi trường. Doc từng service vẫn là nguồn chi tiết; khi code đổi, cập nhật dòng tương ứng ở đây.
@@ -56,7 +56,8 @@ Các điểm khác nhau giữa service đã triển khai chia làm hai loại:
 | Notification (delivered/failed) | `eventId`, `outcome`, `dedupeKey`, `notificationId`, `channel`, `templateKey`, `errorCode`, `occurredAt` | camel | `event_id`, `event_type` | ℹ️ C9 |
 | Inventory | payload JSON snake_case, không có envelope | snake | `event_type`, `event_id` (nhánh `feat/reservation-status-reconciliation`) | 🟡 có code, chờ Kafka test |
 | Order | envelope `event_id`, `event_type`, `schema_version`, `occurred_at`, `aggregate_type`, `aggregate_id`, `payload`; business payload snake_case | snake | `event_id`, `event_type`, `schema_version` | 🟡 nhánh Phase 3; `created` còn payload tối thiểu, cần Kafka contract test |
-| Checkout, Rating, Message | theo doc, chưa có code tương ứng trong workspace | snake | — | ⏳ |
+| Checkout | `voucher.redeemed/released` có envelope `event_id`, `event_type`, `schema_version`, `occurred_at`, `aggregate_type`, `aggregate_id`, `payload` | snake | — | 🟡 Producer có code, chờ consumer E2E |
+| Rating, Message | theo doc; trạng thái code cần kiểm riêng | snake | — | ⏳ |
 
 ## 3. Kafka topic / event
 
@@ -90,7 +91,7 @@ Các điểm khác nhau giữa service đã triển khai chia làm hai loại:
 | `order.events.v1` | `order.delivered` | Order 🟡 Phase 6 outbox | Rating ⏳ | `buyer`, `items[]` | Order MySQL consumer test đạt; chưa chạy Rating consumer thật |
 | `order.events.v1` | `order.cancelled` | Order 🟡 | Inventory 🟡 consumer nhận envelope | `payload.order_id` | 🟡 unit test consumer Inventory đạt; chưa chạy cả hai service cùng stack |
 | `order.events.v1` | `order.created`, `order.cancelled` | Order ⏳ | Message ⏳, Payment (doc, chưa có listener) | order context | ⏳ |
-| `voucher.events.v1` | `voucher.redeemed/released` | Checkout ⏳ | chưa có (analytics) | — | ⏳ (mới 2026-11-01, trước là Order-Commerce) |
+| `voucher.events.v1` | `voucher.redeemed/released` | Checkout có outbox và Kafka publisher | chưa có consumer analytics trong workspace | — | 🟡 Producer đã kiểm Testcontainers, chờ E2E consumer |
 | `invoice.events.v1` | `invoice.issued` | Order ✅ Phase 7 | Notification ✅ | `buyer.*`, `invoice_id`, `order_code`, `invoice_url` | Order ghi event cùng transaction ISSUED và publisher route sang invoice topic. `invoice_url` là buyer download URL private, cùng giá trị API `pdf_url`. |
 
 | `shipment.commands.v1` | `shipment.create` | Order ⏳ (doc Order chưa mô tả; Order gọi REST `POST /api/v1/internal/shipments`) | Shipment ✅ | envelope `message_*`, `payload.command_id`, `shop_order_id`, `buyer`, `from/to_address_snapshot`, `items[]` | ⏳ |
@@ -112,16 +113,16 @@ Order Phase 8 bổ sung outbox claim, retry tối đa 10 lần rồi ghi `dlq_at
 | Checkout → Shipment | `POST /api/v1/internal/shipping/quote` | khớp (`checkout-docs` api §3.1) | `QuoteController` POST | ✅ |
 | Order → Shipment | `POST /api/v1/internal/shipping/carrier-quotes` (façade `GET /seller/orders/{id}/shipment/carriers`) | khớp shape `QuoteService.compare` (`order-docs` api §3.6) | `QuoteController` | ✅ |
 | Order → Shipment | `POST /api/v1/internal/shipments` | body đủ field `CreateShipmentRequest` (`buyer_email` bắt buộc, `cod_amount`, `order_code`) — `order-docs` api §3.4 | `ShipmentController` | ✅ |
-| Checkout → Inventory | `POST /internal/inventory/reservations` (mỗi đơn con một reservation, `order_intent_id = order_id`), `…/{id}/release` (chỉ khi chưa có đơn) | khớp doc Inventory | chưa có code | ⏳ |
+| Checkout → Inventory | `POST /internal/inventory/reservations` (mỗi đơn con một reservation, `order_intent_id = order_id`), `…/{id}/release` (chỉ khi chưa có đơn) | `InventoryClient`, idempotency theo từng đơn con | Có code hai phía | 🟡 Chờ E2E tải tranh SKU |
 | Order → Inventory | `POST /internal/inventory/reservations/{id}/commit|release`; `GET /internal/inventory/reservations/{id}` khi mất response | Order Phase 3 gọi bằng `Idempotency-Key` cố định và `X-Internal-Service-Token`, đối soát trạng thái thật sau timeout | Commit/release ở `develop`; GET ở `feat/reservation-status-reconciliation`; test Inventory GET/token, Order HTTP token/retry và Kafka broker đạt; chưa chạy hai service cùng stack | 🟡 |
 | Order → Payment | `POST /api/v1/payments`, `GET /api/v1/payments/{id}`, `POST /api/v1/payments/{id}/refunds`, `GET /api/v1/payments/refunds/{refundId}`, `POST /api/v1/payments/{id}/cod/void` | Order dùng `ORDER_COMMERCE` token; refund `REQUESTED` do Finance đối soát; COD void chỉ khi group hủy trước capture | `PaymentController` trên `feat/order-payment-events` | 🟡 chưa chạy hai service cùng stack và provider refund |
-| Checkout → Cart | `GET /api/v1/internal/carts/{buyerUserId}`, `POST /api/v1/internal/carts/{buyerUserId}/checked-out` | Bắt buộc expected_item_revisions từ snapshot place | Cart có code | ⏳ Checkout chưa có code |
+| Checkout → Cart | `GET /api/v1/internal/carts/{buyerUserId}`, `POST /api/v1/internal/carts/{buyerUserId}/checked-out` | Bắt buộc expected_item_revisions từ snapshot place | `CartClient` và Cart có code | 🟡 Chờ E2E qua Gateway |
 | Checkout → Order | `POST /internal/orders`, `GET /internal/orders?checkout_group_id=`, `POST /internal/orders/checkout-groups/{id}/abort` | Replay snapshot, lookup trạng thái, abort fence trước release | Order có code và migration V010 | 🟡 chưa test liên process |
-| Order → Checkout | `POST /internal/checkout-groups/{id}/recalculate` | `checkout-docs` api §3.4; snapshot bất biến, hủy đơn tích luỹ | Order worker có code | ⏳ Checkout chưa có code |
+| Order → Checkout | `POST /internal/checkout-groups/{id}/recalculate` | `checkout-docs` api §3.4; snapshot bất biến, hủy đơn tích luỹ | Order worker và Checkout có code; đã smoke local | 🟡 Chờ E2E Payment/Shipment |
 | Cart → Product | `GET /products/{productId}` (batch không có `skus[]`, không dùng) | khớp | Catalog ✅ | ✅ |
 | Checkout → Product | `GET /products/{productId}` (giá SKU, SKU active, `tax_rate_bps`) | `checkout-docs` lld §6.3–6.4 | Catalog ✅ | ✅ |
 | Checkout, Order → Auth-user | `GET /api/v1/internal/shops/{shopId}/pickup-address` | `auth-user-docs` api §3.52 | `user-auth-service` PR #116; internal token theo contract Auth User | ✅ |
-| Checkout → Auth-user | `GET /api/v1/internal/checkout-buyers/{buyerId}/addresses/{addressId}` | Auth API §3.53, ownership và email | Auth có code và unit test | 🟡 Checkout chưa có code |
+| Checkout → Auth-user | `GET /api/v1/internal/checkout-buyers/{buyerId}/addresses/{addressId}` | Auth API §3.53, ownership và email | `AuthUserClient` và Auth có code | 🟡 Chờ E2E qua Gateway |
 | Product Catalog → Auth-user | `GET /api/v1/internal/shops/{shopId}/snapshot` | `auth-user-docs` (BUG-058 fallback) | Local fix branch (pending PR approval) | ✅ |
 | Gateway → Auth-user | `/api/v1/locations/vn/**` | Đã thêm vào route table | `VietnamLocationController` (permitAll) | ✅ |
 | Gateway → mọi upstream | `/api/v1/...` | route table | Catalog (`GLOBAL_PREFIX=api/v1`), Search, Notification, Auth, Payment, Shipment đều có prefix `/api/v1` | ✅ |
