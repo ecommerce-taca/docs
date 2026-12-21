@@ -16,17 +16,17 @@ Số thứ tự theo bảng tổng ở `docs/api/checkout.md` §2.
 
 | # | Method + path | Quyền | Mục đích | Trạng thái |
 |---:|---|---|---|---|
-| 4 | `GET /vouchers/validate` | Buyer | Preview voucher trên giỏ (buyer đã biết mã). | ⏳ |
-| 5 | `GET /vouchers` | **Public (auth tuỳ chọn)** | Danh sách voucher khả dụng; có JWT thì tính thêm `eligible`. | ⏳ |
-| 6 | `GET /vouchers/redemptions` | Buyer | Lịch sử voucher đã dùng + tổng tiền đã tiết kiệm. | ⏳ |
-| 7 | `POST /seller/vouchers` | Seller | Tạo shop voucher. | ⏳ |
-| 8 | `GET /seller/vouchers` | Seller | List voucher. | ⏳ |
-| 9 | `PUT /seller/vouchers/{voucherId}` | Seller | Update voucher. | ⏳ |
-| 10 | `DELETE /seller/vouchers/{voucherId}` | Seller | Soft inactivate. | ⏳ |
-| 11 | `POST /admin/vouchers` | Admin (`VOUCHER_MANAGE`) | Tạo platform/freeship voucher. | ⏳ |
-| 12 | `GET /admin/vouchers` | Admin | List + usage metric. | ⏳ |
-| 13 | `PUT /admin/vouchers/{voucherId}` | Admin | Update voucher. | ⏳ |
-| 14 | `DELETE /admin/vouchers/{voucherId}` | Admin | Soft inactivate/archive. | ⏳ |
+| 4 | `GET /vouchers/validate` | Buyer | Preview voucher trên giỏ (buyer đã biết mã). | ✅ Có code, chờ E2E |
+| 5 | `GET /vouchers` | **Public (auth tuỳ chọn)** | Danh sách voucher khả dụng; có JWT thì tính thêm `eligible`. | ✅ Có code, chờ E2E |
+| 6 | `GET /vouchers/redemptions` | Buyer | Lịch sử voucher đã dùng + tổng tiền đã tiết kiệm. | ✅ Có code, chờ E2E |
+| 7 | `POST /seller/vouchers` | Seller | Tạo shop voucher. | ✅ Có code, chờ E2E |
+| 8 | `GET /seller/vouchers` | Seller | List voucher. | ✅ Có code, chờ E2E |
+| 9 | `PUT /seller/vouchers/{voucherId}` | Seller | Update voucher. | ✅ Có code, chờ E2E |
+| 10 | `DELETE /seller/vouchers/{voucherId}` | Seller | Soft inactivate. | ✅ Có code, chờ E2E |
+| 11 | `POST /admin/vouchers` | Admin (`VOUCHER_MANAGE`) | Tạo platform/freeship voucher. | ✅ Có code, chờ E2E |
+| 12 | `GET /admin/vouchers` | Admin | List + usage metric. | ✅ Có code, chờ E2E |
+| 13 | `PUT /admin/vouchers/{voucherId}` | Admin | Update voucher. | ✅ Có code, chờ E2E |
+| 14 | `DELETE /admin/vouchers/{voucherId}` | Admin | Soft inactivate/archive. | ✅ Có code, chờ E2E |
 
 ## 3. Chi tiết endpoint
 
@@ -73,7 +73,7 @@ Mã không hợp lệ vẫn trả `200` với `valid:false` + `reason` (`NOT_FOU
 |---|---|---|---|
 | `scope` | enum | Không | `PLATFORM` \| `SHOP` \| `FREESHIP` (cùng enum `VoucherScope` mà checkout nhận); bỏ trống trả cả ba |
 | `shop_id` | string (UUIDv7) | Không | Lọc voucher của một shop — dùng cho `Shop / Voucher strip` |
-| `product_id` | string (UUIDv7) | Không | Voucher áp được cho sản phẩm — dùng cho `PDP / Voucher strip` |
+| `product_id` | string (UUIDv7) | Không | Nhánh lọc sản phẩm chưa có trong code; hiện trả `503 CHECKOUT_DEPENDENCY_UNAVAILABLE` khi truyền tham số này. Chưa dùng cho PDP. |
 | `cart_id` | string (UUIDv7) | Không | Có thì server tính `eligible` + `discount_amount` theo giỏ hiện tại |
 | `item_ids` | string (CSV) | Không | Chỉ dùng cùng `cart_id`: tính theo các item buyer đang chọn (1–100). Bỏ trống = cả giỏ. |
 | `status` | enum | Không | `AVAILABLE` (mặc định) \| `EXPIRING_SOON` \| `EXPIRED` |

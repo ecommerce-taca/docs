@@ -2,7 +2,7 @@
 
 ## Ghi chú nghiệm thu Giai đoạn 9
 
-Route công khai cần Gateway inject actor và `X-Gateway-Service-Token`. Các route internal cần `X-Internal-Service-Token` và phải bị chặn ở Gateway. Preview trả `quote_token`; place yêu cầu token và `Idempotency-Key`. Sau mất response, truy vấn status theo group hoặc retry cùng key và body. Xem [hướng dẫn tích hợp](../release.md).
+Route công khai cần Gateway inject actor và `X-Gateway-Service-Token`. Các route internal cần `X-Internal-Service-Token` và phải bị chặn ở Gateway. Preview trả `quote_token`; place yêu cầu token và `Idempotency-Key`. Sau mất response, truy vấn status theo group nếu đã biết group ID, hoặc retry cùng key và body. Xem [integration contract](../integration-contract.md), [sequence diagram](../sequence.md) và [hướng dẫn triển khai](../release.md).
 
 > Nguồn: `docs/lld/checkout.md` · `docs/db/checkout.md` · `docs/test/checkout.md` · Code: checkout-service · Xem trạng thái nghiệm thu tại [release](../release.md)
 > Trạng thái triển khai: Đã có mã Checkout cho các giai đoạn 1–8. Giai đoạn 9 đang nghiệm thu tích hợp; xem release.md.
@@ -16,7 +16,7 @@ Tài liệu này là **tổng quan** API của Checkout Service và chi tiết e
 |---|---|
 | Auth | Endpoint buyer/seller/admin cần JWT (Gateway verify), riêng `GET /vouchers` auth tuỳ chọn. Endpoint `/internal/**` bắt buộc `X-Internal-Service-Token` khớp `CHECKOUT_INTERNAL_TOKEN`; Gateway không expose. |
 | Request ID | `X-Request-ID` tối đa 64; Gateway tạo/propagate. |
-| Trace | W3C `traceparent`/`tracestate`; propagate sang Cart/Order/Product/Inventory/Shipment/Auth và Kafka. |
+| Trace | `traceparent` hợp lệ được chuyển sang Cart/Order/Product/Inventory/Shipment/Auth; không ghi nhận `tracestate` hoặc trace Kafka trong code Checkout hiện tại. |
 | Actor context | `X-User-ID`, `X-User-Roles`, `X-User-Permissions`, `X-User-Shop-Scope`, `X-MFA-Step-Up` do Gateway inject (client không gửi được). |
 | Timestamp | ISO-8601 UTC; DB UTC `DATETIME(6)`. |
 | Money | Integer VND, `currency=VND`; không float. |
@@ -30,24 +30,24 @@ Tài liệu này là **tổng quan** API của Checkout Service và chi tiết e
 
 | # | Method + path | Quyền | Mục đích | Trạng thái |
 |---:|---|---|---|---|
-| 1 | `GET /checkout/shipping-fee` | Buyer | Preview shipping fee. | ⏳ |
-| 2 | `POST /checkout/preview` | Buyer | Tính preview tổng tiền. | ⏳ |
-| 3 | `POST /checkout` | Buyer + Idempotency | Giữ voucher, reserve Inventory, tạo đơn ở `order-service`. | ⏳ |
-| 4 | `GET /vouchers/validate` | Buyer | Preview một mã trên giỏ. | ⏳ |
-| 5 | `GET /vouchers` | Public (auth tuỳ chọn) | Danh sách voucher khả dụng. | ⏳ |
-| 6 | `GET /vouchers/redemptions` | Buyer | Lịch sử voucher đã dùng + tổng tiết kiệm. | ⏳ |
-| 7 | `POST /seller/vouchers` | Seller | Tạo shop voucher. | ⏳ |
-| 8 | `GET /seller/vouchers` | Seller | List voucher của shop. | ⏳ |
-| 9 | `PUT /seller/vouchers/{voucherId}` | Seller | Sửa voucher. | ⏳ |
-| 10 | `DELETE /seller/vouchers/{voucherId}` | Seller | Soft inactivate. | ⏳ |
-| 11 | `POST /admin/vouchers` | Admin (`VOUCHER_MANAGE`) | Tạo platform/freeship voucher. | ⏳ |
-| 12 | `GET /admin/vouchers` | Admin (`VOUCHER_MANAGE`) | List + usage metric. | ⏳ |
-| 13 | `PUT /admin/vouchers/{voucherId}` | Admin (`VOUCHER_MANAGE`) | Sửa voucher. | ⏳ |
-| 14 | `DELETE /admin/vouchers/{voucherId}` | Admin (`VOUCHER_MANAGE`) | Soft inactivate/archive. | ⏳ |
-| 15 | `POST /internal/checkout-groups/{checkoutGroupId}/recalculate` | Internal (`order-service`) | Tính lại voucher khi huỷ đơn con. | ⏳ |
-| 16 | `GET /health/live` | Internal/ops | Liveness process-only (Gateway active healthcheck). | ⏳ |
-| 17 | `GET /health/ready` | Internal/ops | Readiness MySQL/Kafka. | ⏳ |
-| 18 | `GET /checkout/{checkoutGroupId}/status` | Buyer | Trạng thái đơn và payment action hiện tại. | ⏳ |
+| 1 | `GET /checkout/shipping-fee` | Buyer | Preview shipping fee. | ✅ Có code, chờ E2E |
+| 2 | `POST /checkout/preview` | Buyer | Tính preview tổng tiền. | ✅ Có code, chờ E2E |
+| 3 | `POST /checkout` | Buyer + Idempotency | Giữ voucher, reserve Inventory, tạo đơn ở `order-service`. | ✅ Có code, chờ E2E |
+| 4 | `GET /vouchers/validate` | Buyer | Preview một mã trên giỏ. | ✅ Có code, chờ E2E |
+| 5 | `GET /vouchers` | Public (auth tuỳ chọn) | Danh sách voucher khả dụng. | ✅ Có code, chờ E2E |
+| 6 | `GET /vouchers/redemptions` | Buyer | Lịch sử voucher đã dùng + tổng tiết kiệm. | ✅ Có code, chờ E2E |
+| 7 | `POST /seller/vouchers` | Seller | Tạo shop voucher. | ✅ Có code, chờ E2E |
+| 8 | `GET /seller/vouchers` | Seller | List voucher của shop. | ✅ Có code, chờ E2E |
+| 9 | `PUT /seller/vouchers/{voucherId}` | Seller | Sửa voucher. | ✅ Có code, chờ E2E |
+| 10 | `DELETE /seller/vouchers/{voucherId}` | Seller | Soft inactivate. | ✅ Có code, chờ E2E |
+| 11 | `POST /admin/vouchers` | Admin (`VOUCHER_MANAGE`) | Tạo platform/freeship voucher. | ✅ Có code, chờ E2E |
+| 12 | `GET /admin/vouchers` | Admin (`VOUCHER_MANAGE`) | List + usage metric. | ✅ Có code, chờ E2E |
+| 13 | `PUT /admin/vouchers/{voucherId}` | Admin (`VOUCHER_MANAGE`) | Sửa voucher. | ✅ Có code, chờ E2E |
+| 14 | `DELETE /admin/vouchers/{voucherId}` | Admin (`VOUCHER_MANAGE`) | Soft inactivate/archive. | ✅ Có code, chờ E2E |
+| 15 | `POST /internal/checkout-groups/{checkoutGroupId}/recalculate` | Internal (`order-service`) | Tính lại voucher khi huỷ đơn con. | ✅ Có code, chờ E2E |
+| 16 | `GET /health/live` | Internal/ops | Liveness process-only (Gateway active healthcheck). | ✅ Có code, chờ E2E |
+| 17 | `GET /health/ready` | Internal/ops | Readiness MySQL/Kafka. | ✅ Có code, chờ E2E |
+| 18 | `GET /checkout/{checkoutGroupId}/status` | Buyer | Trạng thái đơn và payment action hiện tại. | ✅ Có code, chờ E2E |
 
 Chi tiết #4–#14 ở `docs/api/voucher.md`. Path buyer/seller/admin giữ nguyên như thời Order-Commerce; Gateway chỉ đổi upstream.
 
